@@ -22,7 +22,9 @@ opinions rename OLD NEW  give a project another name; its decisions and history 
 """
 
 fn path() -> str needs { std.sys.Env } {
-    std.sys.Env.var("OPINIONS_DB") ?? "${std.sys.Env.var("HOME") ?? "."}/Library/Application Support/Bloody Opinions/opinions.db"
+    if std.sys.Env.var("OPINIONS_DB") is .Some(p) { return p }
+    if std.os.target_os() == 2 { return "${std.sys.Env.var("APPDATA") ?? "."}/Bloody Opinions/opinions.db" }
+    "${std.sys.Env.var("HOME") ?? "."}/Library/Application Support/Bloody Opinions/opinions.db"
 }
 
 fn stdin() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
@@ -63,7 +65,7 @@ pub fn main() -> u8 {
             return 0
         }
         // From before the day's first write.
-        if !args.is_empty() { Skin.backup() }
+        if std.os.target_os() == 1 && !args.is_empty() { Skin.backup() }
         try {
             provide { sql.sqlite.Open(path(), busy_ms: 10_000) } {
                 if args.is_empty() { window()? } else {

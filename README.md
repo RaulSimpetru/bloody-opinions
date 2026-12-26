@@ -20,11 +20,38 @@ Many agents work for you at the same time, and each one asks you questions. Late
 - It is written in [Blood](https://github.com/anomalyco/blood). The app is 6.4 MB and uses 49 MB of memory at rest.
 
 > [!WARNING]
-> **Bloody Opinions and Blood are new.** The app was tested on one Mac with macOS 27. There is no download, because the app is not signed by Apple. You build it on your Mac.
+> **Bloody Opinions and Blood are new.** The app was tested on one Mac with macOS 27.
 
 ## Get started
 
-You must have a Mac with macOS 15 or later, the Xcode command line tools, and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.22. Run these commands in a terminal:
+You must have a Mac with an Apple chip and macOS 15 or later.
+
+```sh
+brew install raulsimpetru/tap/bloody-opinions
+```
+
+This installs the app and the `opinions` command. It also links the skill into `~/.claude` and `~/.codex` if you have them.
+
+<details>
+<summary>Without Homebrew</summary>
+
+[Download the app](https://github.com/RaulSimpetru/bloody-opinions/releases/latest/download/Bloody-Opinions-mac.dmg) and move it to Applications. Then run this command. It links the `opinions` command into `~/.local/bin`, and the skill.
+
+```sh
+sh "/Applications/Bloody Opinions.app/Contents/Resources/link.sh"
+```
+
+</details>
+
+To make agents use the app in all projects, put this line in `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`:
+
+```md
+My decisions go to the Bloody Opinions app, in every project: use the `recording-decisions` skill before you ask me to choose between options.
+```
+
+### Build it yourself
+
+You must have the Xcode command line tools and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.22.
 
 ```sh
 git clone https://github.com/RaulSimpetru/bloody-opinions
@@ -32,15 +59,9 @@ cd bloody-opinions
 sh install.sh
 ```
 
-The script builds the app and opens it. It links the `opinions` command into `~/.local/bin`, and the skill into `~/.claude` and `~/.codex` if you have them. The links point into this folder, so keep it.
+The script builds the app, links its command and skill, and opens it. The links point into this folder, so keep it.
 
 To see a tree immediately, run `python3 demo.py`. It opens a second window with an invented bakery and a temporary database.
-
-To make agents use the app in all projects, put this line in `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`:
-
-```md
-My decisions go to the Bloody Opinions app, in every project: use the `recording-decisions` skill before you ask me to choose between options.
-```
 
 ## How agents use it
 
@@ -97,7 +118,7 @@ Everything is in `~/Library/Application Support/Bloody Opinions/opinions.db`, an
 | [`demo.py`](demo.py) | The bakery |
 | [`gh-pages`](https://github.com/RaulSimpetru/bloody-opinions/tree/gh-pages) | The website, and the source files of the film |
 
-`blood test` runs the tests. `sh bundle.sh` builds only the app.
+`blood test` runs the tests. `sh bundle.sh` builds only the app. `sh release.sh` makes the download.
 
 ## Issues and license
 

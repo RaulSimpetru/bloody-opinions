@@ -4,7 +4,8 @@ set -e
 cd "$(dirname "$0")"
 app="build/Bloody Opinions.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
-cp icon.icns "$app/Resources/"
+cp icon.icns link.sh "$app/Resources/"
+cp -R skills/recording-decisions "$app/Resources/"
 blood="${BLOOD:-$HOME/.blood/bin/blood}"
 "$blood" pkg fetch
 "$blood" build --release -o "$app/MacOS/opinions"
@@ -17,7 +18,7 @@ cat > "$app/Info.plist" <<'P'
 <key>CFBundleName</key><string>Bloody Opinions</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

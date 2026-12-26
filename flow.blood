@@ -38,7 +38,8 @@ fn curve(kind: f32, x: f32, y: f32, to_x: f32, to_y: f32, node: u64, begin: f32,
     Spot { kind, at: ui.Rect.new(left, y - PAD, wide, to_y - y + 2.0 * PAD), a: (x - left) / wide, b: (to_x - left) / wide, node, begin, lasts }
 }
 
-/// The clock the stories run by. Without the graphics chip `on` is false and there are no lines;
+/// The clock the stories run by. `on` when the graphics chip knows our shader, which only a Mac can be taught;
+/// without it, the lines are chains of dots.
 /// `quick` shows every story at its end, for a Mac set to reduce motion.
 struct Flow { on: bool = false, quick: bool = false, dark: bool = false, clock: f64 = 0.0 }
 /// The age at which nothing in a story moves any more.
@@ -53,12 +54,50 @@ fn Flow.paint(f: Flow, p: Spot, age: f32, mut v: ui.View<Msg>) {
         let _ = v.paint_rect(ui.PaintRect { at: p.at, radius: std.num.min(p.at.h / 2.0, 30.0), fill: if ring { rgb(f.dark, PAPER) } else { color }, border_w: 2.0, border_color: color })
         return
     }
-    if !f.on { return }
+    if !f.on { f.dots(p, done, mut v); return }
     let _ = v.paint_rect(ui.PaintRect {
         at: p.at, material: BENT, border_w: 1.0
         fill: ui.Color { r: p.a, g: p.b, b: p.kind, a: 1.0 }
         border_color: ui.Color { r: done, g: if f.dark { 1.0 } else { 0.0 }, b: 0.0, a: 1.0 }
     })
+}
+
+fn mix(a: f32, b: f32, x: f32) -> f32 { a + (b - a) * x }
+fn smooth(from: f32, to: f32, x: f32) -> f32 {
+    let k = std.num.clamp((x - from) / (to - from), 0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// The shader below once more, as dots one point apart: the same bend, the same colours.
+fn Flow.dots(f: Flow, p: Spot, done: f32, mut v: ui.View<Msg>) {
+    let (ax, bx, ay, by) = (p.a * p.at.w, p.b * p.at.w, PAD, p.at.h - PAD)
+    let (mid, side, reach) = ((ay + by) / 2.0, p.kind == SIDE_IN, smooth(0.0, 1.0, done))
+    let (white, black) = (if f.dark { 0.8469f32 } else { 0.0f32 }, if f.dark { 0.0685f32 } else { 0.552f32 })
+    let (ink, grey) = (ui.Color { r: white, g: white, b: white, a: 1.0 }, ui.Color { r: black, g: black, b: black, a: 1.0 })
+    let red = if f.dark { ui.Color { r: 1.0, g: 0.1022, b: 0.1329, a: 1.0 } } else { ui.Color { r: 0.7758, g: 0.0, b: 0.0242, a: 1.0 } }
+    let steps = std.num.max((bx - ax).abs() + by - ay, 1.0)
+    let i = 0.0f32
+    while i <= steps {
+        let k = i / steps
+        if k > reach { return }
+        let n = 1.0 - k
+        let (cx, cy, dx, dy) = if side { (ax, by, ax, by) } else { (ax, mid, bx, mid) }
+        let x = n * n * n * ax + 3.0 * n * n * k * cx + 3.0 * n * k * k * dx + k * k * k * bx
+        let y = n * n * n * ay + 3.0 * n * n * k * cy + 3.0 * n * k * k * dy + k * k * k * by
+        let down = smooth(ay, by, y)
+        let along = if (bx - ax).abs() > 1.0 { smooth(0.25, 1.0, (x - ax) / (bx - ax)) } else { down }
+        let (from, to, much) = if p.kind == GHOST { (grey, grey, 0.0f32) } else if p.kind == FADE { (ink, grey, smooth(ay, mix(ay, by, 0.85), y)) } else if p.kind == RISE { (grey, ink, along) } else if p.kind == LINE { (ink, ink, 0.0f32) } else if side { (red, red, 0.0f32) } else { (ink, red, down) }
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(p.at.x + x - 5.0, p.at.y + y - 5.0, 10.0, 10.0), radius: 5.0
+            fill: ui.Color { r: mix(from.r, to.r, much), g: mix(from.g, to.g, much), b: mix(from.b, to.b, much), a: 1.0 }
+        })
+        i += 1.0
+    }
+}
+
+/// What the system says about the window, as in still.m. Elsewhere than on a Mac: dark, and free to move.
+fn still_of(sh: ui.Window) -> u32 needs { Skin } {
+    if std.os.target_os() == 1 { Skin.still(sh.core.host_handle()) } else { 4 }
 }
 
 fn dress(sh: ui.Window) -> bool needs { Skin } {

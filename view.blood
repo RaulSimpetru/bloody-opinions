@@ -78,7 +78,7 @@ fn App.busy(s: App) -> bool {
 }
 /// How many seconds into its story decision `i` is.
 fn App.age(s: App, i: u64) -> f32 {
-    if s.flow.quick || !s.flow.on || i >= s.born.len() { return 100.0 }
+    if s.flow.quick || i >= s.born.len() { return 100.0 }
     std.num.min(s.flow.clock - s.born[i].at, 100.0).to_f32()
 }
 
@@ -512,8 +512,9 @@ fn arrive(mut w: ui.Scene<Msg>) {
 }
 
 fn load_font(mut sh: ui.Window) needs { ui.WindowHost } {
-    let _ = sh.font(PLAIN, "Helvetica Neue", 0)
-    let _ = sh.font(BOLD, "Helvetica Neue", 3)
+    let face = if std.os.target_os() == 2 { "Segoe UI" } else { "Helvetica Neue" }
+    let _ = sh.font(PLAIN, face, 0)
+    let _ = sh.font(BOLD, face, 3)
 }
 
 fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Process } fails { sql.Error } {
@@ -522,7 +523,7 @@ fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Pr
     if !sh.is_open() { return 2 }
     defer sh.close()
     load_font(mut sh)
-    let s = App { flow: Flow { on: dress(sh), dark: Skin.still(sh.core.host_handle()) >= 4 } }
+    let s = App { flow: Flow { on: dress(sh), dark: still_of(sh) >= 4 } }
     let _ = s.refresh()?
     if s.flow.dark { let _ = sh.set_theme(.Dark) }
     let w = ui.Scene.open<Msg>(1024, 1120.0, 760.0)
@@ -531,7 +532,7 @@ fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Pr
     let text = ui.OutlineText {}
     let checked = std.sys.Clock.now()
     let last = checked
-    let moving = s.flow.on
+    let moving = true
     // Someone at the bottom of a tree stays there when it grows, unless they scroll up meanwhile.
     let (follow_until, followed) = (checked, 0.0f32)
     let (open, arriving) = (true, true)
@@ -555,7 +556,7 @@ fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Pr
             }
         }
         // Still while nobody sees the window, or when the Mac is set to reduce motion.
-        let still = Skin.still(sh.core.host_handle())
+        let still = still_of(sh)
         let (dark, quick) = (still >= 4, still % 4 == 2)
         if s.flow.quick != quick || s.flow.dark != dark {
             if s.flow.dark != dark { let _ = sh.set_theme(if dark { .Dark } else { .Light }) }
@@ -563,7 +564,7 @@ fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Pr
             s.flow.dark = dark
             w.invalidate()
         }
-        moving = s.flow.on && still % 4 == 0 && s.busy()
+        moving = still % 4 == 0 && s.busy()
         if moving && now - last >= 15_000_000 || s.flow.quick {
             let (map, most) = bottom(w)
             let at = w.scroll_of(map)
