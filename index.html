@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloody Opinions: what your agents asked, and what you answered</title>
+<meta name="description" content="A small Mac app for people who work with many coding agents. It keeps every question they ask and every answer you give, in one tree for each project.">
+<link rel="canonical" href="https://simpetru.com/bloody-opinions/">
+<meta name="theme-color" content="#000000">
+<meta property="og:title" content="Bloody Opinions">
+<meta property="og:description" content="Your agents ask. You answer. The tree remembers.">
+<meta property="og:image" content="https://simpetru.com/bloody-opinions/card.jpg">
+<meta property="og:url" content="https://simpetru.com/bloody-opinions/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/serif.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<body>
+<header>
+  <p>A Mac app that remembers what you told your agents.</p>
+  <nav><a href="#app">App</a><a href="#film">Film</a><a href="#install">Install</a><a href="https://github.com/RaulSimpetru/bloody-opinions">GitHub</a></nav>
+</header>
+
+<main>
+<section id="room" aria-label="A tree of opinions that you can grow">
+  <h1 aria-label="Bloody Opinions"><span>BLOOD<i data-foot>Y</i></span> <span>OPIN<i data-foot>I</i>ONS</span></h1>
+  <div id="console"><p id="hint" aria-live="polite">An agent has a question. Answer it.</p><pre aria-hidden="true"></pre><p class="note">This is a drawing. Your opinions stay on this page.</p></div>
+  <div id="tree"><svg aria-hidden="true"></svg></div>
+</section>
+
+<section id="app">
+  <h2>The website is bloody. The app is calm.</h2>
+  <p>White is what you chose. Grey is what you did not choose. Red is a question that waits for you. Click a decision to read your own words, and any earlier answer that they replaced.</p>
+  <img src="app.png" width="2440" height="1520" loading="lazy" alt="The app with the tree of an invented bakery project. White lines run through the chosen answers, grey lines end at the others, and one open question is red.">
+</section>
+
+<section id="film">
+  <video controls preload="none" poster="film.jpg" width="1920" height="1080" aria-label="Film about Bloody Opinions, 63 seconds"><source src="film/opinions.mp4" type="video/mp4"><track kind="captions" src="film.vtt" srclang="en" label="English"></video>
+</section>
+
+<section id="agents" class="split">
+  <div>
+    <h2>You only talk. The agents write it down.</h2>
+    <p>Claude and Codex look at the tree before they ask you something. If you answered it before, they follow your answer.</p>
+    <p>They record a new question with the <code>opinions</code> command, then your answer in your exact words. The window only reads.</p>
+  </div>
+  <pre class="code"><code>$ <mark>opinions tree</mark> bakery
+[sell] Where do people order?
+  yes: Web shop
+  no: By phone
+  said: "online, nobody calls anymore"
+seen: 2
+
+$ <mark>opinions ask</mark> &lt; question.json
+{"project":"bakery", "key":"pay", "seen":2,
+ "question":"When do they pay?",
+ "options":[{"label":"When they order"},
+            {"label":"When they collect"}],
+ "after":{"key":"sell", "option":"Web shop"}}
+
+recorded: pay
+seen: 3</code></pre>
+</section>
+
+<section id="many">
+  <h2>Many agents can ask. None can miss what you already said.</h2>
+  <p>Each question carries the number of the last entry that its agent saw. If someone else wrote since then, the question is refused, and the agent sees what is new.</p>
+  <div class="scroll"><table>
+    <tr><th>Test</th><th>Result</th></tr>
+    <tr><td>16 agents ask 48 questions in one project at the same time</td><td>All 48 were recorded. Each agent had seen all earlier questions before it asked.</td></tr>
+    <tr><td>24 agents write 240 times in 24 projects at the same time</td><td>No write failed. The median time was about 30 ms.</td></tr>
+    <tr><td>You change an answer</td><td>The old one stays in the history. What followed from it is marked, so that agents ask you again.</td></tr>
+    <tr><td>Memory at rest</td><td>49 MB</td></tr>
+    <tr><td>Size of the app</td><td>6.4 MB</td></tr>
+  </table></div>
+  <p>Measured on one Mac on 26 December 2026.</p>
+</section>
+
+<section id="yours">
+  <h2>Your opinions stay on your Mac</h2>
+  <p>There is no account and no server. Everything is in one SQLite file in <code>~/Library/Application Support/Bloody Opinions</code>. The app makes a copy on each day that an agent uses it.</p>
+</section>
+
+<section id="install">
+  <h2>Install</h2>
+  <p>You must have a Mac with macOS 15 or later, and <a href="https://github.com/anomalyco/blood#get-started">Blood</a> 0.0.22. The script builds the app. It also links the command, and the skill for Claude and Codex.</p>
+  <div class="copy"><button type="button">Copy</button><pre class="code"><code>git clone https://github.com/RaulSimpetru/bloody-opinions
+cd bloody-opinions
+sh install.sh</code></pre></div>
+  <p>Then ask an agent to build something. Its first question starts the tree. <a href="https://github.com/RaulSimpetru/bloody-opinions#readme">Read more on GitHub.</a></p>
+</section>
+</main>
+
+<footer><p>By <a href="https://github.com/RaulSimpetru">Raul Sîmpetru</a>, who also made <a href="https://simpetru.com/bleed/">bleed</a>. Written in <a href="https://blood-lang.org">Blood</a>. The authors of Blood did not make this app.</p><p><a href="https://github.com/RaulSimpetru/bloody-opinions/tree/gh-pages/film">Source files of the film</a></p></footer>
+<script type="module" src="site.js"></script>

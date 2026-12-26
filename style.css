@@ -1,0 +1,59 @@
+@font-face { font-family: Title; src: url(fonts/serif.woff2) format("woff2"); font-display: swap }
+@font-face { font-family: Mono; src: url(fonts/mono.woff2) format("woff2"); font-display: swap }
+:root { --red: #ff3a29; --deep: #b8221c; --clot: #5e100e; --stain: #1d0404; --flesh: #ffc3ae; --glow: 0 0 .03em #ff3a29aa, 0 0 .16em #ff1a1466, 0 0 .5em #c8081044; color-scheme: dark }
+* { box-sizing: border-box; margin: 0 }
+html { background: #000; scroll-behavior: smooth }
+body { color: var(--flesh); font: 16px/1.65 Mono, ui-monospace, monospace; overflow-x: clip }
+a { color: var(--red); text-underline-offset: .25em; text-decoration-thickness: 1px }
+a:hover { background: var(--red); color: #000; text-decoration: none }
+:focus-visible { outline: 2px solid var(--flesh); outline-offset: 4px }
+header, footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 32px; padding: 20px clamp(20px, 4vw, 64px) }
+nav { display: flex; flex-wrap: wrap; gap: 8px 24px }
+h1, h2 { font-family: Title, "Noto Serif", serif; font-weight: 600; color: var(--red); text-shadow: var(--glow) }
+h2 { font-size: clamp(40px, 5.4vw, 84px); line-height: 1.02; letter-spacing: -.01em; text-wrap: balance; max-width: 24ch }
+code, pre { font-family: inherit }
+p { max-width: 62ch }
+
+/* The room: the title runs down into the first question, and each answer into the next one. */
+#room { position: relative; display: grid; grid-template-columns: minmax(240px, 27fr) 73fr; grid-template-rows: auto 1fr; padding: 0 clamp(20px, 4vw, 64px); min-height: calc(100svh - 72px) }
+h1 { grid-column: 1 / -1; text-align: center; font-size: min(11.9vw, 300px); line-height: 1; white-space: nowrap; user-select: none; -webkit-user-select: none; margin: 0 -2vw 12px }
+h1 i { font-style: normal }
+#tree { position: relative; min-width: 0 }
+#tree svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; fill: none; stroke-linecap: round; pointer-events: none }
+#tree path { stroke: var(--red); stroke-width: 9; filter: drop-shadow(0 0 7px #ff1a1488) }
+#tree path.no { stroke: var(--clot); stroke-width: 5; filter: none }
+#tree path.flare { fill: var(--red); stroke: none; filter: none }
+#tree h3 { position: absolute; font: inherit; font-size: 18px; line-height: 1.4; max-width: 300px }
+#tree h3 small { display: block; font-size: 13px; color: #c9594a }
+#tree button { position: absolute; min-height: 52px; transform: translateX(-50%); padding: 10px 22px; border: 0; border-radius: 26px; font: inherit; line-height: 1.3; color: var(--flesh); background: #000; box-shadow: inset 0 0 0 2px var(--red); cursor: pointer; transition: background .35s, color .35s, box-shadow .35s }
+#tree button:hover { background: var(--clot) }
+#tree button[aria-pressed=true] { background: var(--red); color: #000; box-shadow: 0 0 26px #ff1a1466 }
+#tree .told button[aria-pressed=false] { box-shadow: inset 0 0 0 2px var(--clot); color: #d9705f }
+#tree .told button[aria-pressed=false]:hover { color: var(--flesh); background: var(--stain) }
+#tree .gone h3 { color: #c9594a } #tree .gone button[aria-pressed=true] { background: var(--clot); color: var(--flesh); box-shadow: none }
+#console { align-self: end; position: sticky; bottom: 24px; font-size: 14px; padding: 24px 24px 0 0 }
+#console pre { max-height: 14.85em; overflow: hidden; white-space: pre-wrap; display: flex; flex-direction: column; justify-content: flex-end; margin: 8px 0; color: #c9594a }
+#console pre div.call { color: var(--red) }
+.note { color: #c9594a; font-size: 13px }
+@media (prefers-reduced-motion: no-preference) {
+  #tree path.new { animation: run var(--long) var(--wait) cubic-bezier(.45, 0, .3, 1) backwards }
+  #tree h3.new, #tree button.new { animation: come .45s var(--wait) ease-out backwards }
+}
+@keyframes run { from { stroke-dashoffset: 1.05 } }
+@keyframes come { from { opacity: 0 } }
+
+section:not(#room) { padding: clamp(72px, 11vw, 160px) clamp(20px, 4vw, 64px) 0; max-width: 1440px; margin: 0 auto }
+section > h2 + * { margin-top: 32px } section > p + *, section > * + p { margin-top: 24px }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px 64px; align-items: end } .split p { margin-top: 20px }
+.code { overflow-x: auto; padding: 28px; background: var(--stain); color: var(--red); font-size: 15px; line-height: 1.75; border-radius: 2px }
+mark { background: var(--red); color: #000; padding: 1px 3px }
+video, section img { display: block; width: 100%; height: auto } video { background: #000 }
+.scroll { overflow-x: auto } table { border-collapse: collapse; width: 100%; text-align: left } th { color: var(--red); font-weight: inherit } th, td { padding: 14px 16px 14px 0; vertical-align: top; border-bottom: 2px solid var(--stain); width: 50% }
+.copy { position: relative } .copy button { position: absolute; right: 12px; top: 12px; font: inherit; padding: 6px 14px; border: 0; border-radius: 2px; background: var(--clot); color: var(--flesh); cursor: pointer } .copy button:hover { background: var(--deep) }
+footer { margin-top: clamp(96px, 13vw, 200px); padding-bottom: 40px; font-size: 14px }
+@media (max-width: 860px) {
+  #room { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto } #room h1 { font-size: 21.5vw; line-height: .95; margin-top: 8px } h1 span { display: block }
+  #console { position: static; order: 3; padding: 32px 0 0 } #tree h3 { font-size: 16px; max-width: 44vw } #tree button { padding: 8px 10px; font-size: 14px; width: 28vw }
+  .split { grid-template-columns: minmax(0, 1fr) } .code { padding: 20px; font-size: 13px } .copy .code { padding-top: 60px }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto } #tree button { transition: none } }
