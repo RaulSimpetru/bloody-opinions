@@ -8,7 +8,7 @@
 
 </div>
 
-Many agents work for you at the same time, and each one asks you questions. Later, you forget what you answered. Bloody Opinions is a small Mac app that keeps each question and each answer in one tree for each project. You read it from top to bottom, and you see how your answers made the project.
+Many agents work for you at the same time, and each one asks you questions. Later, you forget what you answered. Bloody Opinions is a small app for Mac and Windows that keeps each question and each answer in one tree for each project. You read it from top to bottom, and you see how your answers made the project.
 
 [![The app with the tree of an invented bakery project](https://simpetru.com/bloody-opinions/app.png)](https://simpetru.com/bloody-opinions/#film)
 
@@ -16,13 +16,15 @@ Many agents work for you at the same time, and each one asks you questions. Late
 - Click a decision to see your exact words, and any earlier answer that they replaced.
 - Claude and Codex write with the `opinions` command. The window only reads.
 - Agents look at the tree first. If you answered a question before, they do not ask it again.
-- Your data stays on your Mac. There is no account and no server.
-- It is written in [Blood](https://github.com/anomalyco/blood). The app is 6.4 MB and uses 49 MB of memory at rest.
+- Your data stays on your computer. There is no account and no server.
+- It is written in [Blood](https://github.com/anomalyco/blood). On a Mac, the app is 6.4 MB and uses 49 MB of memory at rest.
 
 > [!WARNING]
-> **Bloody Opinions and Blood are new.** The app was tested on one Mac with macOS 27.
+> **Bloody Opinions and Blood are new.** The app was tested on one Mac with macOS 27. The Windows version ran only on a test computer of GitHub.
 
 ## Get started
+
+### Mac
 
 You must have a Mac with an Apple chip and macOS 15 or later.
 
@@ -43,6 +45,17 @@ sh "/Applications/Bloody Opinions.app/Contents/Resources/link.sh"
 
 </details>
 
+### Windows
+
+You must have 64-bit Windows 10 or 11.
+
+1. [Download the zip file](https://github.com/RaulSimpetru/bloody-opinions/releases/latest/download/Bloody-Opinions-windows.zip) and extract it.
+2. Open `install.cmd`. Windows can show a warning, because the app is not signed for Windows. Select **More info**, then **Run anyway**.
+
+This puts the app in the Start menu, adds the `opinions` command to your `PATH`, and copies the skill into `.claude` and `.codex` if you have them.
+
+### Tell your agents
+
 To make agents use the app in all projects, put this line in `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`:
 
 ```md
@@ -51,7 +64,7 @@ My decisions go to the Bloody Opinions app, in every project: use the `recording
 
 ### Build it yourself
 
-You must have the Xcode command line tools and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.22.
+These steps are for a Mac. For Windows, see [`windows.yml`](.github/workflows/windows.yml). You must have the Xcode command line tools and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.22.
 
 ```sh
 git clone https://github.com/RaulSimpetru/bloody-opinions
@@ -97,31 +110,32 @@ Each question carries `seen`, the number of the last entry that its agent read. 
 | Test | Result |
 |---|---|
 | 16 agents ask 48 questions in one project | All 48 were recorded. Each agent had seen all earlier questions before it asked. |
-| 24 agents write 240 times in 24 projects | No write failed. The median time was about 30 ms. |
+| 24 agents write 240 times in 24 projects | No write failed. The median time was about 30 ms on a Mac, and 119 ms on the Windows test computer. |
 
 If you change an answer, the app keeps the old one. It marks the decisions that followed from the old answer, so that agents ask you about them again.
 
 ## Your data
 
-Everything is in `~/Library/Application Support/Bloody Opinions/opinions.db`, an SQLite file. The app copies it into the `Backups` folder next to it, one time on each day that an agent uses it. To use another file, set `OPINIONS_DB`.
+Everything is in `~/Library/Application Support/Bloody Opinions/opinions.db`, an SQLite file. The app copies it into the `Backups` folder next to it, one time on each day that an agent uses it. On Windows, the file is `%APPDATA%\Bloody Opinions\opinions.db`, and the app does not make copies. To use another file, set `OPINIONS_DB`.
 
 ## Repository
 
 | File | Contents |
 |---|---|
 | [`store.blood`](store.blood) | The database and the rules for each write |
-| [`flow.blood`](flow.blood) | The lines, drawn with Metal |
+| [`flow.blood`](flow.blood) | The lines |
 | [`view.blood`](view.blood) | The window and the layout of the tree |
 | [`main.blood`](main.blood) | The `opinions` command |
 | [`still.m`](still.m) | The few calls to macOS that Blood does not have |
 | [`skills/`](skills/recording-decisions/SKILL.md) | The skill for Claude and Codex |
-| [`demo.py`](demo.py) | The bakery |
+| [`demo.py`](demo.py), [`many.py`](many.py) | The bakery, and the test with many agents |
+| [`windows/`](windows) | The installer for Windows |
 | [`gh-pages`](https://github.com/RaulSimpetru/bloody-opinions/tree/gh-pages) | The website, and the source files of the film |
 
 `blood test` runs the tests. `sh bundle.sh` builds only the app. `sh release.sh` makes the download.
 
 ## Issues and license
 
-Found a problem? [Open an issue](https://github.com/RaulSimpetru/bloody-opinions/issues). Tell us your macOS version and what `opinions` printed.
+Found a problem? [Open an issue](https://github.com/RaulSimpetru/bloody-opinions/issues). Tell us your version of macOS or Windows and what `opinions` printed.
 
 Made by [Raul C. Sîmpetru](https://github.com/RaulSimpetru). [MIT license](LICENSE). The authors of Blood did not make this app.
