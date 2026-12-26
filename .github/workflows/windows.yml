@@ -1,0 +1,64 @@
+# Builds and tries the Windows version. For a tag, it also adds the zip to the release.
+name: Windows
+on:
+  push: { branches: [main], tags: ['v*'], paths-ignore: ['*.md'] }
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults: { run: { shell: pwsh } }
+    env: { BLOOD_VERSION: 0.0.22, BLOOD_CPU: x86-64, GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          gh release download "v$env:BLOOD_VERSION" -R anomalyco/blood -p "*windows-x86_64.zip" -p SHA256SUMS.txt -D $env:RUNNER_TEMP
+          $zip = "$env:RUNNER_TEMP\blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          $want = (Select-String -Path "$env:RUNNER_TEMP\SHA256SUMS.txt" -Pattern 'windows-x86_64.zip').Line.Split(' ')[0]
+          if ((Get-FileHash $zip).Hash -ne $want) { throw 'wrong checksum' }
+          gh api "repos/anomalyco/blood/contents/tools/install/install.ps1?ref=v$env:BLOOD_VERSION" -H 'Accept: application/vnd.github.raw' > "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -ArchivePath $zip -ChecksumsPath "$env:RUNNER_TEMP\SHA256SUMS.txt"
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+          'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
+      - name: Build
+        run: |
+          clang --version; blood --version
+          blood pkg fetch
+          New-Item -ItemType Directory -Force 'out\Bloody Opinions' | Out-Null
+          blood build --release -o 'out\Bloody Opinions\opinions.exe'
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item windows\*, skills\recording-decisions, LICENSE 'out\Bloody Opinions' -Recurse
+          # The same program for the Start menu, marked as a window program so that no console opens with it.
+          $b = [IO.File]::ReadAllBytes("$PWD\out\Bloody Opinions\opinions.exe")
+          $at = [BitConverter]::ToInt32($b, 0x3C) + 0x5C
+          "subsystem was $($b[$at])"; $b[$at] = 2
+          [IO.File]::WriteAllBytes("$PWD\out\Bloody Opinions\Bloody Opinions.exe", $b)
+      - name: Test
+        run: blood test
+      - name: Try it
+        run: |
+          python demo.py 0.1 "out\Bloody Opinions\Bloody Opinions.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Sleep 6
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $p = New-Object Drawing.Bitmap $s.Width, $s.Height
+          [Drawing.Graphics]::FromImage($p).CopyFromScreen(0, 0, 0, 0, $p.Size)
+          $p.Save("$PWD\window.png")
+          if (-not (Get-Process 'Bloody Opinions' -ErrorAction SilentlyContinue)) { throw 'the window is gone' }
+          Get-Process 'Bloody Opinions' | Stop-Process
+          mkdir "$HOME\.claude" -Force | Out-Null
+          & 'out\Bloody Opinions\install.ps1'
+          & "$env:LOCALAPPDATA\Programs\Bloody Opinions\opinions.exe" projects
+          if ($LASTEXITCODE) { exit 1 }
+          if (-not (Test-Path "$HOME\.claude\skills\recording-decisions\SKILL.md")) { throw 'no skill' }
+          Compress-Archive 'out\Bloody Opinions' Bloody-Opinions-windows.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows, path: "window.png\nBloody-Opinions-windows.zip", if-no-files-found: ignore }
+      - name: Add to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: gh release upload $env:GITHUB_REF_NAME Bloody-Opinions-windows.zip -R $env:GITHUB_REPOSITORY --clobber
