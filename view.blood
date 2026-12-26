@@ -1,0 +1,592 @@
+/// The window: projects on the left, the chosen project's decisions as a river from top to bottom.
+namespace opinions
+
+const SIDE: f32 = 210.0
+/// Side by side, a branch needs this much; under each other, this much is the least.
+const SPLIT: f32 = 380.0
+const NARROW: f32 = 300.0
+
+// Black on white (the other way round on a dark Mac), and red only for what waits for an answer.
+const PAPER: u32 = 0xFFFFFF
+const INK: u32 = 0x000000
+const GREY: u32 = 0x666666
+const RED: u32 = 0xE4002B
+const PLAIN: u8 = ui.FACE_USER
+const BOLD: u8 = 17
+
+enum Msg { Project(str), Toggle(i64), Focus(i64) }
+
+/// When a decision's story started on the clock, and whether it had an answer.
+struct Born { id: i64, at: f64, answered: i64 }
+
+struct App {
+    projects: Vec<Project> = []
+    current: str = ""
+    tree: Tree = Tree {}
+    /// The decision showing its details, and the one drawn as the top; 0 for none.
+    opened: i64 = 0
+    focus: i64 = 0
+    flow: Flow = Flow {}
+    born: Vec<Born> = []
+    /// The project whose stories `born` holds.
+    told: str = ""
+}
+
+fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Project(name) => { s.current = move name; s.focus = 0; s.opened = 0 }
+        .Toggle(id) => s.opened = if s.opened == id { 0 } else { id }
+        .Focus(id) => s.focus = id
+    }
+    move cmds
+}
+
+/// Reads the database again. True when something changed.
+// ponytail: rereads the whole open project every second; add a change counter if one ever holds thousands.
+fn App.refresh(mut s: App) -> bool needs { sql.Db } fails { sql.Error } {
+    let all = projects()?
+    if s.current.is_empty() && !all.is_empty() { s.current = all[0].name.clone() }
+    s.current = name_now(s.current)?
+    let now = look(s.current)?
+    if all == s.projects && now == s.tree { return false }
+    s.projects = move all
+    s.tree = move now
+    let there = false
+    for d in s.tree.decisions { if d.id == s.focus { there = true } }
+    if !there { s.focus = 0 }
+    s.tell()
+    true
+}
+
+/// Starts the story of every decision that is new or was just answered. A project that is opened
+/// is simply there.
+fn App.tell(mut s: App) {
+    let fresh = s.told != s.current
+    let was: Vec<Born> = if fresh { [] } else { s.born.clone() }
+    s.told = s.current.clone()
+    s.born = []
+    for d in s.tree.decisions {
+        let b = Born { id: d.id, at: s.flow.clock - if fresh { 100.0 } else { 0.0 }, answered: d.answered }
+        for old in was { if old.id == d.id && old.answered == d.answered { b = old } }
+        s.born.push(b)
+    }
+}
+/// True while some decision is still being drawn.
+fn App.busy(s: App) -> bool {
+    for i in 0..s.tree.decisions.len() { if s.age(i) < STILL { return true } }
+    false
+}
+/// How many seconds into its story decision `i` is.
+fn App.age(s: App, i: u64) -> f32 {
+    if s.flow.quick || !s.flow.on || i >= s.born.len() { return 100.0 }
+    std.num.min(s.flow.clock - s.born[i].at, 100.0).to_f32()
+}
+
+fn Tree.children(t: Tree, parent: i64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..t.decisions.len() { if t.decisions[i].parent == parent { out.push(i) } }
+    out
+}
+fn Tree.below(t: Tree, id: i64) -> u64 {
+    let n: u64 = 0
+    for i in t.children(id) { n += 1 + t.below(t.decisions[i].id) }
+    n
+}
+
+/// A colour as it is on white, or what stands for it on black.
+fn shade(dark: bool, hex: u32) -> u32 {
+    if !dark { return hex }
+    match hex { PAPER => 0x101010, INK => 0xEDEDED, GREY => 0x9A9A9A, RED => 0xFF5A66, _ => 0x1E1E1E }
+}
+fn rgb(dark: bool, hex: u32) -> ui.Color { ui.Color.from_rgb(shade(dark, hex), 1.0) }
+fn ink(dark: bool, mut v: ui.View<Msg>, size: f32, face: u8, color: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(dark, color)) })
+}
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    let width = v.width() - SIDE - 72.0
+    let main = v.style(ui.Style { bg: .Some(rgb(s.flow.dark, PAPER)), pad: ui.Insets { left: 24.0, top: 24.0, right: 48.0, bottom: 48.0 } })
+    let quiet = ink(s.flow.dark, mut v, 14.0, PLAIN, GREY)
+    let link = ink(s.flow.dark, mut v, 14.0, BOLD, INK)
+    v.row("root", ui.Box { h: .Fill }) { mut v =>
+        draw_side(s, mut v)
+        v.scroll("main", ui.Box { h: .Fill, gap: 16.0, style: main }) { mut v =>
+            if s.projects.is_empty() { v.text("none", "No decisions yet. They appear here when an agent asks you something.", quiet) }
+            if s.focus != 0 {
+                v.text("back", "Back to the whole project", link)
+                v.on_click(.Focus(0))
+            }
+            let m = s.map(width, mut v)
+            v.col("map", ui.Box { w: .Fixed(width), h: .Fixed(m.high) }) { mut v =>
+                // Hairs lie under the lines, and lines end under the blocks.
+                for layer in [(GHOST, RISE), (LINE, SIDE_IN), (BLOCK, RING)] {
+                    for p in m.spots { if p.kind >= layer.0 && p.kind <= layer.1 { s.flow.paint(p, s.age(p.node), mut v) } }
+                }
+                v.stack("words", ui.Box { w: .Fixed(width), h: .Fixed(m.high) }) { mut v =>
+                    // Nothing to see: as high as the newest decision is far down, for `arrive`.
+                    for t in m.words { if t.toggle != 0 && t.toggle == s.tree.newest { v.col("newest", ui.Box { w: .Fixed(1.0), h: .Fixed(t.y) }) { mut _v => } } }
+                    for n in 0..m.words.len() { draw_words(m.words[n], n, s.age(m.words[n].node), s.flow.dark, mut v) }
+                }
+            }
+        }
+    }
+}
+
+fn draw_side(s: App, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { bg: .Some(rgb(s.flow.dark, PAPER)), pad: ui.Insets { left: 14.0, top: 48.0, right: 14.0, bottom: 16.0 } })
+    let name = v.style(ui.Style { font: ui.Font.sized(26.0, BOLD), color: .Some(rgb(s.flow.dark, INK)), pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 20.0 } })
+    let wait = ink(s.flow.dark, mut v, 13.0, BOLD, RED)
+    v.scroll("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, style: side }) { mut v =>
+        v.text("name", "Opinions", name)
+        for i in 0..s.projects.len() {
+            let picked = s.projects[i].name == s.current
+            let name = ink(s.flow.dark, mut v, 14.0, if picked { BOLD } else { PLAIN }, if picked { INK } else { GREY })
+            let row = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0), hover_bg: .Some(rgb(s.flow.dark, HOVER)) })
+            v.row_ix(i, ui.Box { style: row, gap: 8.0, align: .Center }) { mut v =>
+                v.on_click(.Project(s.projects[i].name.clone()))
+                v.text_box("name", s.projects[i].name, .Fill, .Hug, name)
+                if s.projects[i].waiting > 0 { v.text("wait", "${s.projects[i].waiting} open", wait) }
+            }
+        }
+    }
+}
+const HOVER: u32 = 0xF2F2F2
+
+/// Lines of text at a place in the map, there from `begin` seconds into its decision's story.
+struct Words { lines: Vec<str>, x: f32, y: f32, w: f32, size: f32, face: u8, color: u32, middle: bool, node: u64, begin: f32, toggle: i64 = 0, focus: i64 = 0 }
+
+fn draw_words(t: Words, key: u64, age: f32, dark: bool, mut v: ui.View<Msg>) {
+    let seen = std.num.clamp((age - t.begin) / 0.4, 0.0, 1.0)
+    let look = v.style(ui.Style { font: ui.Font.sized(t.size, t.face), color: .Some(ui.Color.from_rgb(shade(dark, t.color), seen)) })
+    let hover = v.style(ui.Style { hover_bg: .Some(rgb(dark, HOVER)) })
+    v.row_ix(key, ui.Box { pad: ui.Insets { left: t.x, top: t.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let place = ui.Box { w: .Fixed(t.w), h: .Fixed(t.high()), align: if t.middle { .Center } else { .Start } }
+        if t.toggle != 0 || t.focus != 0 { place.style = hover }
+        v.col("t", place) { mut v =>
+            if t.toggle != 0 { v.on_click(.Toggle(t.toggle)) } else if t.focus != 0 { v.on_click(.Focus(t.focus)) }
+            for n in 0..t.lines.len() { v.text_box("l$n", t.lines[n], .Hug, .Fixed(t.size * LEAD), look) }
+        }
+    }
+}
+const LEAD: f32 = 1.3
+fn Words.high(t: Words) -> f32 { t.lines.len().to_f32() * t.size * LEAD }
+
+/// `text` broken into the lines that fit `room`.
+fn wrap(text: str, font: ui.Font, room: f32, mut v: ui.View<Msg>) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && v.measure_text(longer, font) > room { out.push(move line); line = word.clone() } else { line = move longer }
+    }
+    out.push(move line)
+    out
+}
+fn widest(lines: Vec<str>, font: ui.Font, mut v: ui.View<Msg>) -> f32 {
+    let w: f32 = 0.0
+    for l in lines { w = std.num.max(w, v.measure_text(l, font)) }
+    w
+}
+
+/// Where everything goes, in points from the map's top left.
+struct Map { spots: Vec<Spot> = [], words: Vec<Words> = [], high: f32 = 0.0 }
+/// Where the river leaves an option.
+struct Exit { label: str, x: f32, y: f32, yes: bool }
+
+/// From where a question starts to its options, and from an option to the next question.
+const DROP: f32 = 76.0
+const NEXT: f32 = 46.0
+const INDENT: f32 = 28.0
+/// Between two streams side by side.
+const RAIL: f32 = 20.0
+// When things happen in a decision's story, in seconds.
+const ENDED: f32 = 0.6
+const TAKEN: f32 = 0.4
+const PACKED: f32 = 1.1
+const NAMED: f32 = 1.4
+const LEAVES: f32 = 1.7
+
+fn aside(w: f32) -> f32 { std.num.clamp(w * 0.28, 130.0, 220.0) + 28.0 }
+
+fn App.map(s: App, w: f32, mut v: ui.View<Msg>) -> Map {
+    let m = Map {}
+    let tops: Vec<u64> = []
+    for i in 0..s.tree.decisions.len() {
+        let d: view Decision = s.tree.decisions[i]
+        if if s.focus == 0 { d.parent == 0 } else { d.id == s.focus } { tops.push(i) }
+    }
+    if tops.len() == 1 {
+        let x = aside(w) + (w - aside(w)) / 2.0
+        m.spots.push(Spot { kind: BLOCK, at: ui.Rect.new(x - 8.0, 8.0, 16.0, 16.0), node: tops[0], lasts: 0.3 })
+        s.place(tops[0], 0.0, w, x, 16.0, mut m, mut v)
+    } else if !tops.is_empty() {
+        // Questions that follow from no other all start from the project itself.
+        let font = ui.Font.sized(LABEL, BOLD)
+        let lines = wrap(s.current, font, w - 2.0 * ROUND_X, mut v)
+        let wide = std.num.min(widest(lines, font, mut v) + 2.0 * ROUND_X, w)
+        let name = Words { lines: move lines, x: 0.0, y: ROUND_Y, w: wide, size: LABEL, face: BOLD, color: PAPER, middle: true, node: tops[0], begin: 0.0 }
+        m.high = name.high() + 2.0 * ROUND_Y
+        m.spots.push(Spot { kind: BLOCK, at: ui.Rect.new(0.0, 0.0, wide, m.high), node: tops[0], lasts: 0.3 })
+        m.words.push(move name)
+        let room = w - TRUNK - 20.0
+        let to = w - room + aside(room) + (room - aside(room)) / 2.0
+        let was = m.high - 6.0
+        let out = FADE
+        for i in tops {
+            let turn = m.high + if out == FADE { 44.0 } else { 24.0 }
+            // Belonging to the project is no choice, so its line is grey too.
+            m.spots.push(curve(out, TRUNK, was, TRUNK, turn, i, 0.0, 0.3))
+            out = GHOST
+            m.spots.push(curve(RISE, TRUNK, turn, to, turn + 64.0, i, 0.0, 0.4))
+            was = turn
+            s.place(i, w - room, room, to, turn + 64.0, mut m, mut v)
+        }
+    }
+    m
+}
+/// Where the line from the project's name runs down.
+const TRUNK: f32 = 24.0
+
+/// Puts decision `i` in the `w` points from `left`, with the river coming in at `x`, `y`, and below
+/// it everything that followed.
+fn App.place(s: App, i: u64, left: f32, w: f32, x: f32, y: f32, mut m: Map, mut v: ui.View<Msg>) {
+    let d: view Decision = s.tree.decisions[i]
+    let waiting = d.answered == 0
+    let small = ui.Font.sized(13.0, PLAIN)
+    let ask = ui.Font.sized(15.0, if waiting { BOLD } else { PLAIN })
+    let side = aside(w) - 28.0
+    let low = y - 8.0
+    let title = Words { lines: wrap(d.question, ask, side, mut v), x: left, y: low, w: side, size: 15.0, face: if waiting { BOLD } else { PLAIN }, color: if waiting { RED } else { GREY }, middle: false, node: i, begin: 0.0, toggle: d.id }
+    low += title.high()
+    m.words.push(move title)
+    if s.opened == d.id {
+        let notes: Vec<str> = []
+        if !d.why.is_empty() { notes.push(d.why.clone()) }
+        for c in s.tree.choices { if c.decision == d.id && !c.detail.is_empty() { notes.push("${c.label}: ${c.detail}") } }
+        if !waiting { notes.push("You said: “${d.quote}”") }
+        if !d.earlier.is_empty() { for was in d.earlier.split("\n") { notes.push("Before that: $was") } }
+        if !d.author.is_empty() { notes.push("Asked by ${d.author}") }
+        for note in notes {
+            let t = Words { lines: wrap(note, small, side, mut v), x: left, y: low + 8.0, w: side, size: 13.0, face: PLAIN, color: GREY, middle: false, node: i, begin: 0.0 }
+            low += 8.0 + t.high()
+            m.words.push(move t)
+        }
+    }
+    let exits: Vec<Exit> = []
+    let under = s.options(i, left + side + 28.0, w - side - 28.0, x, y, mut exits, mut m, mut v)
+    m.high = std.num.max(m.high, std.num.max(low, under))
+    let kids = s.tree.children(d.id)
+    if kids.is_empty() { return }
+    let each = w / kids.len().to_f32()
+    // The next question starts below this one's text too.
+    let from = std.num.max(under + NEXT, low + 24.0)
+    if kids.len() == 1 {
+        let e = leave(exits, s.tree.decisions[kids[0]].via, x, y)
+        follow(i, s.held(i, kids[0]), e, e.0, from, mut m)
+        s.place(kids[0], left, w, e.0, from, mut m, mut v)
+    } else if each >= SPLIT {
+        for n in 0..kids.len() {
+            let start = left + each * n.to_f32()
+            let room = each - 24.0
+            let to = start + aside(room) + (room - aside(room)) / 2.0
+            follow(i, s.held(i, kids[n]), leave(exits, s.tree.decisions[kids[n]].via, x, y), to, from + 40.0, mut m)
+            s.place(kids[n], start, room, to, from + 40.0, mut m, mut v)
+        }
+    } else if w - INDENT - RAIL * (s.vias(kids).len() - 1).to_f32() >= NARROW {
+        // Under each other they hang off streams down the left, one from each option, so they don't
+        // look like a chain. The option furthest right goes first, so that no stream crosses another.
+        let ways: Vec<Exit> = []
+        for via in s.vias(kids) {
+            let e = leave(exits, via, x, y)
+            let at = ways.len()
+            while at > 0 && ways[at - 1].x < e.0 { at -= 1 }
+            ways.insert(at, Exit { label: via.clone(), x: e.0, y: e.1, yes: true }) ?? ()
+        }
+        let inset = INDENT + RAIL * (ways.len() - 1).to_f32()
+        let room = w - inset
+        let to = left + inset + aside(room) + (room - aside(room)) / 2.0
+        let top = from + 30.0
+        let first = true
+        for g in 0..ways.len() {
+            let rail = left + 8.0 + RAIL * (ways.len() - 1 - g).to_f32()
+            // The outer ones turn down higher up, to stay clear of the inner ones.
+            let start = std.num.max(top - 18.0 * g.to_f32(), from)
+            let was = start
+            let begun = false
+            for kid in kids {
+                if s.tree.decisions[kid].via != ways[g].label { continue }
+                let held = s.held(i, kid)
+                let way = if held { LINE } else { GHOST }
+                if !begun { m.spots.push(curve(way, ways[g].x, ways[g].y, rail, start, i, LEAVES, 0.5)); begun = true }
+                let turn = if first { top } else { m.high + 24.0 }
+                first = false
+                if turn > was { m.spots.push(curve(way, rail, was, rail, turn, i, LEAVES + 0.3, 0.5)) }
+                was = turn
+                follow(i, held, (rail, turn), to, turn + 64.0, mut m)
+                s.place(kid, left + inset, room, to, turn + 64.0, mut m, mut v)
+            }
+        }
+    } else {
+        let e = leave(exits, s.tree.decisions[kids[0]].via, x, y)
+        m.spots.push(curve(LINE, e.0, e.1, e.0, from, i, LEAVES, 0.5))
+        m.words.push(Words { lines: ["Show ${s.tree.below(d.id)} more"], x: e.0 - 60.0, y: from + 8.0, w: 120.0, size: 14.0, face: BOLD, color: INK, middle: true, node: i, begin: LEAVES, focus: d.id })
+        m.high = from + 32.0
+    }
+}
+
+/// The options these decisions follow from, each once.
+fn App.vias(s: App, kids: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in kids { if !out.contains(s.tree.decisions[k].via) { out.push(s.tree.decisions[k].via.clone()) } }
+    out
+}
+
+/// Whether decision `kid` still follows from the answer of decision `i`, or from one that was dropped.
+fn App.held(s: App, i: u64, kid: u64) -> bool {
+    let d: view Decision = s.tree.decisions[i]
+    if d.answered == 0 { return true }
+    for c in s.tree.choices { if c.decision == d.id && c.label == s.tree.decisions[kid].via { return c.chosen == 1 } }
+    true
+}
+
+/// The line on to the next question: grey once the answer it followed from was dropped.
+fn follow(i: u64, held: bool, e: (f32, f32), x: f32, y: f32, mut m: Map) {
+    m.spots.push(curve(if held { LINE } else { RISE }, e.0, e.1, x, y, i, LEAVES, 0.45))
+}
+
+fn leave(exits: Vec<Exit>, via: str, x: f32, y: f32) -> (f32, f32) {
+    let out = (x, y)
+    let found = false
+    for e in exits {
+        if e.label == via { return (e.x, e.y) }
+        if e.yes && !found { out = (e.x, e.y); found = true }
+    }
+    out
+}
+
+const LABEL: f32 = 14.0
+/// How far above an option of a list its line starts to turn.
+const BEND: f32 = 24.0
+/// Around the words in a block.
+const ROUND_X: f32 = 22.0
+const ROUND_Y: f32 = 13.0
+
+/// A decision's options in the `w` points from `left`: side by side, or if they don't fit, the ways
+/// taken as blocks on the left and the rest as words on the right. While it waits, a list. Returns
+/// the lowest point.
+fn App.options(s: App, i: u64, left: f32, w: f32, x: f32, y: f32, mut exits: Vec<Exit>, mut m: Map, mut v: ui.View<Msg>) -> f32 {
+    let d: view Decision = s.tree.decisions[i]
+    let waiting = d.answered == 0
+    let bold = ui.Font.sized(LABEL, BOLD)
+    let plain = ui.Font.sized(LABEL, PLAIN)
+    let all: Vec<u64> = []
+    for n in 0..s.tree.choices.len() { if s.tree.choices[n].decision == d.id { all.push(n) } }
+    if all.is_empty() { return y }
+    let each = w / all.len().to_f32()
+    let top = y + DROP
+    let row = true
+    for n in all {
+        let c: view Choice = s.tree.choices[n]
+        let lines = wrap(c.label, bold, each - 2.0 * ROUND_X - 12.0, mut v)
+        if lines.len() > 3 || widest(lines, bold, mut v) > each - 2.0 * ROUND_X - 12.0 && (waiting || c.chosen == 1) || widest(lines, bold, mut v) > each - 10.0 { row = false }
+    }
+    let low = top
+    if row {
+        for k in 0..all.len() {
+            let c: view Choice = s.tree.choices[all[k]]
+            let at = left + each * (k.to_f32() + 0.5)
+            if waiting || c.chosen == 1 {
+                let bottom = s.block(i, c, waiting, at, top, each - 2.0 * ROUND_X - 12.0, mut m, mut v)
+                s.reach(i, waiting, x, y, at, top, mut m)
+                exits.push(Exit { label: c.label.clone(), x: at, y: bottom, yes: !waiting })
+                low = std.num.max(low, bottom)
+            } else {
+                m.spots.push(curve(FADE, x, y, at, top - 4.0, i, 0.0, 0.6))
+                let t = Words { lines: wrap(c.label, plain, each - 10.0, mut v), x: at - each / 2.0, y: top + 6.0, w: each, size: LABEL, face: PLAIN, color: GREY, middle: true, node: i, begin: ENDED }
+                let bottom = t.y + t.high()
+                m.words.push(move t)
+                exits.push(Exit { label: c.label.clone(), x: at, y: bottom + 9.0, yes: false })
+                low = std.num.max(low, bottom)
+            }
+        }
+        return low
+    }
+    if waiting {
+        // Still to be chosen from: none may be hidden or cut.
+        let rail = left + 8.0
+        let room = w - 40.0 - 2.0 * ROUND_X
+        let last = top
+        m.spots.push(curve(MELT, x, y, rail, top, i, 0.0, 0.6))
+        for n in all {
+            let c: view Choice = s.tree.choices[n]
+            let wide = widest(wrap(c.label, bold, room, mut v), bold, mut v) + 2.0 * ROUND_X
+            let bottom = s.block(i, c, true, left + 40.0 + wide / 2.0, low, room, mut m, mut v)
+            let turn = (low + bottom) / 2.0
+            m.spots.push(curve(SIDE_IN, rail, last, rail, std.num.max(turn - BEND, last), i, 0.4, 0.4))
+            m.spots.push(curve(SIDE_IN, rail, std.num.max(turn - BEND, last), left + 41.0, turn, i, 0.6, 0.4))
+            last = std.num.max(turn - BEND, last)
+            exits.push(Exit { label: c.label.clone(), x: left + 40.0 + wide / 2.0, y: bottom, yes: false })
+            low = bottom + 14.0
+        }
+        return low - 14.0
+    }
+    let part = w * 0.45
+    let at = left + part / 2.0
+    let up = y
+    for n in all {
+        let c: view Choice = s.tree.choices[n]
+        if c.chosen != 1 { continue }
+        if up == y { s.reach(i, false, x, y, at, low, mut m) } else { m.spots.push(curve(LINE, at, up - 4.0, at, low + 4.0, i, TAKEN + 0.6, 0.5)) }
+        up = s.block(i, c, false, at, low, part - 2.0 * ROUND_X, mut m, mut v)
+        exits.push(Exit { label: c.label.clone(), x: at, y: up, yes: true })
+        low = up + 26.0
+    }
+    if up > y { low = up }
+    // The rest fill lines from the left, four at most until the decision is opened.
+    let start = left + part + 16.0
+    let room = w - part - 16.0
+    let line = LABEL * LEAD + 6.0
+    let (tx, ty) = (0.0f32, top + 6.0)
+    let more: u64 = 0
+    let under = ty
+    m.spots.push(curve(FADE, x, y, start + 12.0, top - 4.0, i, 0.0, 0.6))
+    for n in all {
+        let c: view Choice = s.tree.choices[n]
+        if c.chosen == 1 { continue }
+        let lines = wrap(c.label, plain, room, mut v)
+        let wide = widest(lines, plain, mut v)
+        let tall = lines.len().to_f32()
+        if tx > 0.0 && (tx + wide > room || tall > 1.0) { tx = 0.0; ty += line }
+        if s.opened != d.id && ty + tall * line > top + 6.0 + 4.0 * line { more += 1; tx = room; continue }
+        m.words.push(Words { lines: move lines, x: start + tx, y: ty, w: wide, size: LABEL, face: PLAIN, color: GREY, middle: false, node: i, begin: ENDED })
+        if tall > 1.0 { ty += tall * line; tx = 0.0 } else { tx += wide + 16.0 }
+        under = if tx == 0.0 { ty } else { ty + line }
+        exits.push(Exit { label: c.label.clone(), x: start + 12.0, y: under + 5.0, yes: false })
+        low = std.num.max(low, under)
+    }
+    if more > 0 {
+        m.words.push(Words { lines: ["$more more"], x: start, y: under, w: std.num.min(70.0, room), size: LABEL, face: BOLD, color: INK, middle: false, node: i, begin: ENDED, toggle: d.id })
+        low = std.num.max(low, under + line)
+    }
+    low
+}
+
+/// The line to an option that was taken, or that still may be.
+fn App.reach(s: App, i: u64, waiting: bool, x: f32, y: f32, to_x: f32, to_y: f32, mut m: Map) {
+    if waiting { m.spots.push(curve(MELT, x, y, to_x, to_y + 2.0, i, 0.0, 0.8)); return }
+    m.spots.push(curve(LINE, x, y, to_x, to_y + 4.0, i, TAKEN, 0.8))
+}
+
+/// An option as a block, or an open ring while it waits. Returns its lower edge.
+fn App.block(s: App, i: u64, c: Choice, waiting: bool, x: f32, y: f32, room: f32, mut m: Map, mut v: ui.View<Msg>) -> f32 {
+    let font = ui.Font.sized(LABEL, BOLD)
+    let lines = wrap(c.label, font, room, mut v)
+    let w = std.num.max(widest(lines, font, mut v), 28.0) + 2.0 * ROUND_X
+    let t = Words { lines: move lines, x: x - w / 2.0, y: y + ROUND_Y, w, size: LABEL, face: BOLD, color: if waiting { RED } else { PAPER }, middle: true, node: i, begin: if waiting { 0.9 } else { NAMED } }
+    let h = t.high() + 2.0 * ROUND_Y
+    m.spots.push(Spot { kind: if waiting { RING } else { BLOCK }, at: ui.Rect.new(x - w / 2.0, y, w, h), node: i, begin: if waiting { 0.7 } else { PACKED }, lasts: 0.3 })
+    m.words.push(move t)
+    y + h
+}
+
+/// The map's scroll, and how far down it goes.
+fn bottom(w: ui.Scene<Msg>) -> (ui.Id, f32) {
+    let out = (ui.Id.none(), 0.0f32)
+    for i in 0..w.slab.v.decl.len() {
+        if !(w.slab.v.decl.kind[i] is ui.engine.Kind.Scroll) || i >= w.slab.laid.target.len() { continue }
+        let high = ui.engine.scroll_viewport_h(w.slab.v.decl, i, w.slab.laid.target[i])
+        out = (w.slab.v.decl.id[i], std.num.max(ui.engine.content_h_laid(w.slab.v.decl, i, w.slab.laid.target) - high, 0.0))
+    }
+    out
+}
+
+/// Scrolls a project that was just opened to its newest decision: to the very bottom if it can be seen from there.
+fn arrive(mut w: ui.Scene<Msg>) {
+    let (map, most) = bottom(w)
+    let to = most
+    if w.slab.v.decl.find(map.child("map").child("words").child("newest")) is .Some(i) {
+        let y = w.slab.laid.target[i.to_u64()].h
+        if y < most { to = std.num.max(y - 96.0, 0.0) }
+    }
+    if w.eph.scroll_by(map, to - w.scroll_of(map), most, w.now_ns) { w.invalidate() }
+}
+
+fn load_font(mut sh: ui.Window) needs { ui.WindowHost } {
+    let _ = sh.font(PLAIN, "Helvetica Neue", 0)
+    let _ = sh.font(BOLD, "Helvetica Neue", 3)
+}
+
+fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Process } fails { sql.Error } {
+    prepare()?
+    let sh = ui.Window.open(1120.0, 760.0, "Bloody Opinions", .Light, ui.SurfaceMode.Standard { min_w_pt: 560.0, min_h_pt: 360.0 })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    load_font(mut sh)
+    let s = App { flow: Flow { on: dress(sh), dark: Skin.still(sh.core.host_handle()) >= 4 } }
+    let _ = s.refresh()?
+    if s.flow.dark { let _ = sh.set_theme(.Dark) }
+    let w = ui.Scene.open<Msg>(1024, 1120.0, 760.0)
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, none)
+    let text = ui.OutlineText {}
+    let checked = std.sys.Clock.now()
+    let last = checked
+    let moving = s.flow.on
+    // Someone at the bottom of a tree stays there when it grows, unless they scroll up meanwhile.
+    let (follow_until, followed) = (checked, 0.0f32)
+    let (open, arriving) = (true, true)
+    while open && !w.quit {
+        let shown = s.current.clone()
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+            sh.poll_inputs_with(if moving { 1 } else { 100 }, mut into, mut w, mut s, text, draw, on)
+        }
+        let now = std.sys.Clock.now()
+        if s.current != shown { arriving = true }
+        if s.current != shown || now - checked > 1_000_000_000 {
+            checked = now
+            // A busy database is read again a second later; what's on screen stays.
+            let (map, most) = bottom(w)
+            let there = s.current == shown && w.scroll_of(map) >= most - 4.0
+            if (s.refresh() catch { _ => false }) {
+                w.invalidate()
+                followed = w.scroll_of(map)
+                follow_until = if there { now + 3_000_000_000 } else { now }
+            }
+        }
+        // Still while nobody sees the window, or when the Mac is set to reduce motion.
+        let still = Skin.still(sh.core.host_handle())
+        let (dark, quick) = (still >= 4, still % 4 == 2)
+        if s.flow.quick != quick || s.flow.dark != dark {
+            if s.flow.dark != dark { let _ = sh.set_theme(if dark { .Dark } else { .Light }) }
+            s.flow.quick = quick
+            s.flow.dark = dark
+            w.invalidate()
+        }
+        moving = s.flow.on && still % 4 == 0 && s.busy()
+        if moving && now - last >= 15_000_000 || s.flow.quick {
+            let (map, most) = bottom(w)
+            let at = w.scroll_of(map)
+            if at < followed - 1.0 { follow_until = now }
+            if now < follow_until && most - at > 0.5 {
+                if w.eph.scroll_by(map, if s.flow.quick { most - at } else { std.num.max((most - at) * 0.08, 0.5) }, most, w.now_ns) { w.invalidate() }
+                followed = w.scroll_of(map)
+            }
+        }
+        if moving && now - last >= 15_000_000 {
+            s.flow.clock += std.num.min((now - last).to_f64() / 1.0e9, 0.034)
+            last = now
+            w.invalidate()
+        }
+        if open {
+            let kind = w.step_host_with(s, mut sh, draw)
+            if arriving && s.told == s.current {
+                arriving = false
+                arrive(mut w)
+                kind = w.step_host_with(s, mut sh, draw)
+            }
+            if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut w, kind, w.wants_frame() || moving) }
+        }
+    }
+    0
+}

@@ -1,0 +1,122 @@
+namespace opinions
+
+fn row(id: i64, parent: i64) -> Decision {
+    Decision { id, key: "k$id", question: "Question $id?", why: "", author: "", quote: "ok", answered: 1, parent, via: if parent == 0 { "" } else { "A" } }
+}
+
+test "clicking a decision shows its details, and wide and deep trees draw" {
+    let s = App { projects: [Project { name: "app", total: 40, waiting: 0 }], current: "app" }
+    // One root with eight children, one of them the top of a chain thirty deep.
+    s.tree.decisions.push(row(1, 0))
+    for i in 2..10i64 { s.tree.decisions.push(row(i, 1)) }
+    for i in 10..40i64 { s.tree.decisions.push(row(i, i - 1)) }
+    for i in 1..40i64 { s.tree.choices.push(Choice { id: i, decision: i, label: "A", detail: "", chosen: 1 }) }
+    assert s.tree.below(1) == 38
+    let w = ui.Scene.open<Msg>(1024, 700.0, 500.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // The root's question is at the top left of the main pane; click it, twice.
+    for want in [1i64, 0i64] {
+        w.input_with(mut s, .Down { x: SIDE + 60.0, y: 42.0 }, draw, on)
+        w.input_with(mut s, .Up { x: SIDE + 60.0, y: 42.0 }, draw, on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.opened == want
+    }
+}
+
+test "a project that opens is simply there, and an answer tells its story" {
+    let s = App { current: "app", flow: Flow { on: true, clock: 5.0 } }
+    s.tree.decisions = [row(1, 0), row(2, 1)]
+    s.tell()
+    assert !s.busy()
+    s.tree.decisions[1].answered = 0
+    s.tell()
+    assert s.age(0) == 100.0 && s.age(1) == 0.0
+    assert s.busy()
+    s.flow.clock = 40.0
+    assert !s.busy()
+    s.flow.quick = true
+    assert s.age(1) == 100.0
+}
+
+fn report(s: str) { let _ = dbg(s.clone()) }
+fn overlap(a: ui.Rect, b: ui.Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+/// Lays the tree out at several widths and looks for things on top of each other.
+fn crowded(s: App, mut v: ui.View<Msg>) {
+    let hits: u64 = 0
+    for w in [340.0f32, 520.0f32, 840.0f32, 1300.0f32] {
+        let m = s.map(w, mut v)
+        let boxes: Vec<ui.Rect> = []
+        for t in m.words { boxes.push(ui.Rect.new(t.x, t.y, t.w, t.high())) }
+        for a in 0..boxes.len() {
+            if boxes[a].x < -0.5 || boxes[a].x + boxes[a].w > w + 0.5 || boxes[a].y + boxes[a].h > m.high + 0.5 { hits += 1; report("OUT w=$w ${m.words[a].lines} x=${boxes[a].x} w=${boxes[a].w}") }
+            for b in 0..a { if overlap(boxes[a], boxes[b]) { hits += 1; report("HIT w=$w n=${m.words[a].node} ${m.words[a].lines} ${boxes[a].x} ${boxes[a].y} ${boxes[a].w} | n=${m.words[b].node} ${m.words[b].lines} ${boxes[b].x} ${boxes[b].y} ${boxes[b].w}") } }
+        }
+    }
+    v.text("hits", "$hits", ink(false, mut v, 13.0, PLAIN, INK))
+    assert hits == 0
+}
+
+test "no words cover each other or leave the map" {
+    let s = App { current: "app" }
+    s.tree.decisions = [row(1, 0), row(2, 1), row(3, 1), row(4, 1), row(5, 2), row(6, 5), row(7, 0), row(8, 7)]
+    s.tree.decisions[5].answered = 0
+    s.tree.decisions[4].answered = 0
+    let id: i64 = 0
+    for d in 1..7i64 {
+        for n in 0..d * 2 {
+            id += 1
+            s.tree.choices.push(Choice { id, decision: d, label: if n == 0 { "A" } else if n % 3 == 1 { "Option $n" } else { "A rather long option, number $n" }, detail: "Some detail", chosen: if n < 2 && d < 5 { 1 } else { 0 } })
+        }
+    }
+    let w = ui.Scene.open<Msg>(1024, 700.0, 500.0)
+    let sh = ui.FakeShell {}
+    for opened in 0..3i64 { s.opened = opened; let _ = w.step_with(s, mut sh, ui.OutlineText {}, crowded) }
+}
+
+test "a project opens at its newest decision" {
+    let s = App { projects: [Project { name: "app", total: 30, waiting: 0 }], current: "app" }
+    for i in 1..30i64 {
+        s.tree.decisions.push(row(i, i - 1))
+        s.tree.choices.push(Choice { id: i, decision: i, label: "A", detail: "", chosen: 1 })
+    }
+    let w = ui.Scene.open<Msg>(1024, 700.0, 500.0)
+    let sh = ui.FakeShell {}
+    let was: f32 = 0.0
+    for newest in [1i64, 15i64, 29i64] {
+        s.tree.newest = newest
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        arrive(mut w)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let (map, most) = bottom(w)
+        let at = w.scroll_of(map)
+        assert if newest == 1 { at == 0.0 } else { at > was + 500.0 }
+        assert (at >= most - 1.0) == (newest == 29)
+        was = at
+    }
+}
+
+/// Questions under each other start from the option each of them follows.
+fn streams(s: App, mut v: ui.View<Msg>) {
+    let m = s.map(560.0, mut v)
+    let from: Set<str> = Set.new()
+    let starts: u64 = 0
+    // The lines that leave the first decision's options, by where they start; streams start further left.
+    for p in m.spots {
+        let x = p.at.x + p.a * p.at.w
+        if p.node == 0 && p.begin == LEAVES && x > 100.0 { starts += 1; let _ = from.insert("$x") }
+    }
+    assert starts == 2 && from.len() == 2
+}
+
+test "questions under each other start from their own option" {
+    let s = App { current: "app" }
+    s.tree.decisions = [row(1, 0), row(2, 1), row(3, 1), row(4, 1)]
+    s.tree.decisions[2].via = "B"
+    for d in 1..5i64 { for n in 0..2i64 { s.tree.choices.push(Choice { id: d * 2 + n, decision: d, label: if n == 0 { "A" } else { "B" }, detail: "", chosen: if n == 0 || d == 1 { 1 } else { 0 } }) } }
+    let w = ui.Scene.open<Msg>(1024, 700.0, 500.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, streams)
+}

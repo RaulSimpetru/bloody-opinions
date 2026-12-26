@@ -1,0 +1,107 @@
+/// The lines of the tree: bends of one thickness, drawn by the graphics chip, and the blocks and
+/// rings they lead to.
+namespace opinions
+
+extern service Skin {
+    @target(os: "macos") fn register(host: u64, slot: u32, source: [u8], entry: [u8]) -> u32 = "blood_mac_register_material"
+    @target(os: "macos") fn still(host: u64) -> u32 = "opinions_still"
+    /// Keeps one copy of the database a day, in Backups beside it.
+    @target(os: "macos") fn backup() = "opinions_backup"
+}
+
+const BENT: u32 = 1
+/// Room around a line for half its thickness.
+const PAD: f32 = 8.0
+
+/// A way not taken: grey.
+const GHOST: f32 = 0.0
+/// To an option that was not taken: white melts into grey.
+const FADE: f32 = 0.5
+/// The other way round: grey on its way into something white.
+const RISE: f32 = 0.75
+/// A way taken.
+const LINE: f32 = 1.0
+/// Into an open question: the way taken melts into red.
+const MELT: f32 = 2.0
+/// All red: down a list, and sideways out of it into an option.
+const SIDE_IN: f32 = 3.0
+const BLOCK: f32 = 4.0
+const RING: f32 = 5.0
+
+/// `a` and `b` are where a line starts and ends, as parts of the width. It starts `begin` seconds
+/// into its decision's story and takes `lasts`.
+struct Spot { kind: f32, at: ui.Rect, a: f32 = 0.0, b: f32 = 0.0, node: u64 = 0, begin: f32 = 0.0, lasts: f32 = 1.0 }
+
+fn curve(kind: f32, x: f32, y: f32, to_x: f32, to_y: f32, node: u64, begin: f32, lasts: f32) -> Spot {
+    let left = std.num.min(x, to_x) - PAD
+    let wide = (x - to_x).abs() + 2.0 * PAD
+    Spot { kind, at: ui.Rect.new(left, y - PAD, wide, to_y - y + 2.0 * PAD), a: (x - left) / wide, b: (to_x - left) / wide, node, begin, lasts }
+}
+
+/// The clock the stories run by. Without the graphics chip `on` is false and there are no lines;
+/// `quick` shows every story at its end, for a Mac set to reduce motion.
+struct Flow { on: bool = false, quick: bool = false, dark: bool = false, clock: f64 = 0.0 }
+/// The age at which nothing in a story moves any more.
+const STILL: f32 = 3.0
+
+fn Flow.paint(f: Flow, p: Spot, age: f32, mut v: ui.View<Msg>) {
+    let done = std.num.clamp((age - p.begin) / p.lasts, 0.0, 1.0)
+    if done <= 0.0 { return }
+    if p.kind >= BLOCK {
+        let ring = p.kind == RING
+        let color = ui.Color.from_rgb(shade(f.dark, if ring { RED } else { INK }), done)
+        let _ = v.paint_rect(ui.PaintRect { at: p.at, radius: std.num.min(p.at.h / 2.0, 30.0), fill: if ring { rgb(f.dark, PAPER) } else { color }, border_w: 2.0, border_color: color })
+        return
+    }
+    if !f.on { return }
+    let _ = v.paint_rect(ui.PaintRect {
+        at: p.at, material: BENT, border_w: 1.0
+        fill: ui.Color { r: p.a, g: p.b, b: p.kind, a: 1.0 }
+        border_color: ui.Color { r: done, g: if f.dark { 1.0 } else { 0.0 }, b: 0.0, a: 1.0 }
+    })
+}
+
+fn dress(sh: ui.Window) -> bool needs { Skin } {
+    std.os.target_os() == 1 && Skin.register(sh.core.host_handle(), BENT, SHADER, "bend_fs") == BENT
+}
+
+const SHADER: str = """
+fragment QuadFOut bend_fs(
+    QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
+    device const ClipRect *clips [[buffer(2)]], constant float2 &target_px [[buffer(4)]]
+) {
+    device const QuadInst &q = quads[in.iid];
+    float2 pt = frag_pt(in.pos, u.viewport_pt, target_px, u.scale);
+    float cover = 1.0f;
+    if ((q.flags & 32u) != 0u) {
+        uint slot = q.flags >> 16u;
+        if (slot >= 16384u) discard_fragment();
+        cover = clip_coverage(clips[slot], pt, 0.25f);
+    } else if (clip_reject(q.clip, pt)) discard_fragment();
+    float2 size = q.rect.zw, p = pt - q.rect.xy;
+    float kind = float(q.fill.z), done = float(q.second_ink.x);
+    bool dark = float(q.second_ink.y) > .5f, side = kind > 2.5f;
+    float2 a = float2(float(q.fill.x) * size.x, 8.f), b = float2(float(q.fill.y) * size.x, size.y - 8.f);
+    float mid = (a.y + b.y) * .5f, best = 1e9f;
+    float2 c = side ? float2(a.x, b.y) : float2(a.x, mid), d = side ? c : float2(b.x, mid), was = a;
+    done = done * done * (3.f - 2.f * done);
+    for (int i = 1; i <= 48; i++) {
+        float k = min(float(i) / 48.f, done), n = 1.f - k;
+        float2 now = n*n*n*a + 3.f*n*n*k*c + 3.f*n*k*k*d + k*k*k*b, way = now - was, off = p - was;
+        best = min(best, length(off - way * clamp(dot(off, way) / max(dot(way, way), 1e-6f), 0.f, 1.f)));
+        was = now;
+        if (k >= done) break;
+    }
+    float thick = 5.f;
+    cover *= clamp((thick - best) * u.scale + .5f, 0.f, 1.f);
+    if (cover <= .002f) discard_fragment();
+    // By height alone, so that lines which part have the same colour where they do.
+    float3 ink = float3(dark ? .8469f : 0.f), red = dark ? float3(1.f, .1022f, .1329f) : float3(.7758f, 0.f, .0242f);
+    float3 grey = float3(dark ? .0685f : .552f);
+    float down = smoothstep(a.y, b.y, p.y);
+    // A line that brightens stays grey until it is well clear of the one it left.
+    float along = abs(b.x - a.x) > 1.f ? smoothstep(.25f, 1.f, (p.x - a.x) / (b.x - a.x)) : down;
+    float3 color = kind < .25f ? grey : kind < .6f ? mix(ink, grey, smoothstep(a.y, mix(a.y, b.y, .85f), p.y)) : kind < .9f ? mix(grey, ink, along) : kind < 1.5f ? ink : side ? red : mix(ink, red, down);
+    return quad_over(float4(color * cover, cover));
+}
+"""

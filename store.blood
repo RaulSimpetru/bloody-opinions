@@ -1,0 +1,455 @@
+/// The decisions on disk: a plain SQLite file that many agents write to at once.
+namespace opinions
+
+const SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS decision(
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL COLLATE NOCASE,
+    key TEXT NOT NULL,
+    question TEXT NOT NULL,
+    why TEXT NOT NULL,
+    author TEXT NOT NULL,
+    after_choice INTEGER REFERENCES choice(id),
+    asked_at INTEGER NOT NULL,
+    answered_at INTEGER,
+    quote TEXT NOT NULL DEFAULT '',
+    UNIQUE(project, key)
+);
+CREATE TABLE IF NOT EXISTS choice(
+    id INTEGER PRIMARY KEY,
+    decision INTEGER NOT NULL REFERENCES decision(id),
+    label TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    chosen INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(decision, label)
+);
+-- Everything ever asked, answered and withdrawn, as it was right after. Rows are only added; a rename
+-- moves them to the new name and leaves one "renamed" row, with the new name in "picked", on the old.
+CREATE TABLE IF NOT EXISTS event(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL COLLATE NOCASE,
+    key TEXT NOT NULL COLLATE NOCASE,
+    kind TEXT NOT NULL,
+    picked TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    body TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS event_of ON event(project, key);
+"""
+
+// Short on purpose: the app is for seeing the shape of a project, not for reading reports.
+const MAX_QUESTION: u64 = 160
+const MAX_LABEL: u64 = 80
+const MAX_DETAIL: u64 = 240
+const MAX_WHY: u64 = 400
+
+/// Why a write was turned down, in words the agent can act on.
+pub struct Refused { pub why: str }
+
+@derive(std.Json) pub struct NewChoice { pub label: str, pub detail: str = "" }
+@derive(std.Json) pub struct After { pub key: str, pub option: str }
+@derive(std.Json) pub struct Ask {
+    pub project: str
+    pub key: str
+    pub question: str
+    pub why: str = ""
+    pub options: Vec<NewChoice>
+    pub after: Option<After>
+    pub author: str = ""
+    /// The number the last command on the project printed. Refused once someone else has written to
+    /// the project since, so two agents can't record one decision twice.
+    pub seen: Option<i64>
+}
+@derive(std.Json) pub struct Answer {
+    pub project: str
+    pub key: str
+    pub yes: Vec<str>
+    /// An answer that wasn't among the options. It is added, and chosen.
+    pub other: Option<str>
+    pub quote: str
+    /// Set to replace an earlier answer; needs `seen` too.
+    pub change: bool = false
+    pub seen: Option<i64>
+}
+
+@derive(std.Json) pub struct Withdraw { pub project: str, pub key: str }
+
+@derive(sql.Row, Eq) pub struct Project { pub name: str, pub total: i64, pub waiting: i64 }
+@derive(sql.Row, Eq) pub struct Choice { pub id: i64, pub decision: i64, pub label: str, pub detail: str, pub chosen: i64 }
+@derive(sql.Row, Eq) pub struct Decision {
+    pub id: i64
+    pub key: str
+    pub question: str
+    pub why: str
+    pub author: str
+    pub quote: str
+    pub answered: i64
+    /// The decision this one grew from (0 when it starts a tree), and the option it follows.
+    pub parent: i64
+    pub via: str
+    /// The answers this one replaced, one on each line.
+    pub earlier: str = ""
+}
+@derive(sql.Row) struct Id { id: i64 }
+
+pub fn prepare() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SCHEMA)?
+    if latest_event()? > 0 { return }
+    // A database from before there was a history starts one with what it holds.
+    sql.tx_write() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            if latest_event()? == 0 {
+                for d in sql.query_as<Id>("SELECT id FROM decision ORDER BY id", [])? { log("found", d.id)? }
+            }
+        }
+    }?
+}
+
+fn latest_event() -> i64 needs { sql.Db } fails { sql.Error } { sql.query_one<Id>("SELECT coalesce(max(id), 0) AS id FROM event", [])?.id }
+
+@derive(std.Json) struct Kept { question: str, why: str, author: str, after: str, option: str, options: Vec<KeptChoice> }
+@derive(std.Json) struct KeptChoice { label: str, detail: str, chosen: bool }
+
+/// Adds the decision as it is now to the history.
+fn log(kind: str, d: i64) needs { sql.Db } fails { sql.Error } {
+    let now = sql.query_one<Now>("SELECT d.project, d.key, d.question, d.why, d.author, d.quote, coalesce(c.label, '') AS option, coalesce(p.key, '') AS after FROM decision d LEFT JOIN choice c ON c.id = d.after_choice LEFT JOIN decision p ON p.id = c.decision WHERE d.id = ?", [sql.int(d)])?
+    let picked = ""
+    let options: Vec<KeptChoice> = []
+    for c in choices_of(d)? {
+        if c.chosen == 1 {
+            if !picked.is_empty() { picked.push(", ") }
+            picked.push(c.label)
+        }
+        options.push(KeptChoice { label: c.label.clone(), detail: c.detail.clone(), chosen: c.chosen == 1 })
+    }
+    let body = std.json.encode(Kept { question: now.question.clone(), why: now.why.clone(), author: now.author.clone(), after: now.after.clone(), option: now.option.clone(), options: move options })
+    let _ = sql.exec(
+        "INSERT INTO event(project, key, kind, picked, quote, body, at) VALUES(?, ?, ?, ?, ?, ?, unixepoch())",
+        [sql.text(now.project), sql.text(now.key), sql.text(kind), sql.text(picked), sql.text(now.quote), sql.text(body)],
+    )?
+}
+@derive(sql.Row) struct Now { project: str, key: str, question: str, why: str, author: str, quote: str, option: str, after: str }
+
+@derive(sql.Row) struct News { kind: str, key: str, question: str, picked: str, quote: str }
+
+/// Refuses a write by someone who hasn't seen the newest entry of the project, and shows what they missed.
+fn fresh(project: str, seen: Option<i64>) needs { sql.Db } fails { sql.Error, Refused } {
+    let .Some(n) = seen else { fail Refused { why: "\"seen\" is missing. Run: opinions tree $project, and pass the number it prints" } }
+    let now = tree(project)?.seen
+    if n == now { return }
+    let news = news(project, n, "")? ?? "\nToo much to list here. Run: opinions tree $project"
+    fail Refused { why: "\"$project\" changed since you looked.$news\nIf one of these is your question, use its key. If none is, send it again with \"seen\": $now" }
+}
+
+/// What was written to the project after entry `n`, but for `key`; none when that is too much to list.
+fn news(project: str, n: i64, key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let out = ""
+    let count: u64 = 0
+    for e in sql.query_as<News>("SELECT kind, key, json_extract(body, '$.question') AS question, picked, quote FROM event WHERE project = ? AND id > ? AND key != ? ORDER BY id", [sql.text(project.trim()), sql.int(n), sql.text(key.trim())])? {
+        count += 1
+        if count > 8 { return .None }
+        out.push("\n${e.kind}: [${e.key}] ${e.question}")
+        if !e.picked.is_empty() { out.push(" ${e.picked}, \"${e.quote}\"") }
+    }
+    .Some(out)
+}
+
+/// Ends the reply to a write. The new "seen" is only given out together with everything since `n`,
+/// so nobody can pass a number for entries they were never shown.
+fn seen_after(project: str, n: i64, key: str) -> str needs { sql.Db } fails { sql.Error } {
+    let .Some(new) = news(project, n, key)? else { return "\nMuch was written here meanwhile. Run: opinions tree $project" }
+    if !new.is_empty() { new = "\nWritten here meanwhile:$new" }
+    "$new\nseen: ${tree(project)?.seen}"
+}
+/// When a decision was asked. Whoever knows its key has seen the project up to there.
+fn asked_at(project: str, key: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.query_one<Id>("SELECT coalesce(min(id), 0) AS id FROM event WHERE project = ? AND key = ?", [sql.text(project.trim()), sql.text(key.trim())])?.id
+}
+
+fn need(name: str, text: str, most: u64) fails { Refused } {
+    if text.trim().is_empty() { fail Refused { why: "\"$name\" is empty" } }
+    limit(name, text, most)?
+}
+fn limit(name: str, text: str, most: u64) fails { Refused } {
+    if text.len() > most { fail Refused { why: "\"$name\" is ${text.len()} bytes long; the most is $most. Say it shorter." } }
+}
+
+fn find(project: str, key: str) -> Option<Decision> needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<Decision>(
+        "SELECT d.id, d.key, d.question, d.why, d.author, d.quote, d.answered_at IS NOT NULL AS answered, coalesce(c.decision, 0) AS parent, coalesce(c.label, '') AS via, '' AS earlier FROM decision d LEFT JOIN choice c ON c.id = d.after_choice WHERE d.project = ? AND d.key = ? COLLATE NOCASE",
+        [sql.text(project.trim()), sql.text(key.trim())],
+    )?
+}
+
+fn choices_of(decision: i64) -> Vec<Choice> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<Choice>("SELECT id, decision, label, detail, chosen FROM choice WHERE decision = ? ORDER BY id", [sql.int(decision)])?
+}
+
+/// Records a question and its options. Asking the same thing again changes nothing, so agents can retry.
+pub fn ask(a: Ask) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    need("project", a.project, MAX_LABEL)?
+    need("key", a.key, MAX_LABEL)?
+    need("question", a.question, MAX_QUESTION)?
+    limit("why", a.why, MAX_WHY)?
+    limit("author", a.author, MAX_LABEL)?
+    if a.options.is_empty() { fail Refused { why: "\"options\" is empty" } }
+    let seen: Set<str> = Set.new()
+    for o in a.options {
+        need("label", o.label, MAX_LABEL)?
+        limit("detail", o.detail, MAX_DETAIL)?
+        if !seen.insert(o.label.clone()) { fail Refused { why: "the option \"${o.label}\" is there twice" } }
+    }
+    sql.tx_write() { mut tx =>
+        provide { sql.InTx(tx.id()) } { ask_in(a)? }
+    }?
+}
+
+fn ask_in(a: Ask) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    current(a.project)?
+    if find(a.project, a.key)? is .Some(old) {
+        let same = old.question == a.question
+        if a.after is .Some(p) {
+            same = same && old.via == p.option && (if find(a.project, p.key)? is .Some(q) { q.id == old.parent } else { false })
+        } else { same = same && old.parent == 0 }
+        let kept = choices_of(old.id)?
+        // An answer of the user's own has joined the options by then.
+        if old.answered == 0 && kept.len() != a.options.len() { same = false }
+        for o in a.options {
+            let there = false
+            for k in kept { if k.label == o.label { there = true } }
+            same = same && there
+        }
+        if same { return "already recorded: ${old.key}${seen_after(a.project, a.seen ?? 0, a.key)?}" }
+        fail Refused { why: "\"${old.key}\" is already recorded: ${old.question} If that is your question, don't ask it again. If not, use another key." }
+    }
+    fresh(a.project, a.seen)?
+    if sql.query_one<Id>("SELECT count(*) AS id FROM event WHERE project = ? AND key = ?", [sql.text(a.project.trim()), sql.text(a.key.trim())])?.id > 0 {
+        fail Refused { why: "\"${a.key}\" was withdrawn. Use another key, so that a late answer can't land on the wrong question." }
+    }
+    let link = sql.null()
+    if a.after is .Some(p) {
+        let .Some(parent) = find(a.project, p.key)? else { fail Refused { why: "\"after\" names no decision \"${p.key}\" in this project" } }
+        let found = false
+        for k in choices_of(parent.id)? {
+            if k.label != p.option { continue }
+            if parent.answered == 1 && k.chosen == 0 { fail Refused { why: "the user did not choose \"${p.option}\" in \"${p.key}\"" } }
+            link = sql.int(k.id)
+            found = true
+        }
+        if !found { fail Refused { why: "\"${p.key}\" has no option \"${p.option}\"" } }
+    }
+    let made = sql.returning_one<Id>(
+        "INSERT INTO decision(project, key, question, why, author, after_choice, asked_at) VALUES(?, ?, ?, ?, ?, ?, unixepoch()) RETURNING id",
+        [sql.text(a.project.trim()), sql.text(a.key.trim()), sql.text(a.question), sql.text(a.why), sql.text(a.author), move link],
+    )?
+    for o in a.options {
+        let _ = sql.exec("INSERT INTO choice(decision, label, detail) VALUES(?, ?, ?)", [sql.int(made.id), sql.text(o.label), sql.text(o.detail)])?
+    }
+    log("asked", made.id)?
+    "recorded: ${a.key}\nseen: ${tree(a.project)?.seen}"
+}
+
+/// Records what the user said: yes to the options named, no to the rest.
+pub fn answer(a: Answer) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    if a.quote.trim().is_empty() { fail Refused { why: "\"quote\" is empty; it must be the user's own words" } }
+    if a.other is .Some(o) { need("other", o, MAX_LABEL)? } else if a.yes.is_empty() {
+        fail Refused { why: "\"yes\" is empty. If the user wanted none of the options, say so in \"other\", such as \"None of these\"." }
+    }
+    sql.tx_write() { mut tx =>
+        provide { sql.InTx(tx.id()) } { answer_in(a)? }
+    }?
+}
+
+fn answer_in(a: Answer) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    current(a.project)?
+    let .Some(d) = find(a.project, a.key)? else { fail Refused { why: "there is no decision \"${a.key}\" in \"${a.project}\"" } }
+    let yes: Set<str> = Set.new()
+    for y in a.yes { let _ = yes.insert(y.clone()) }
+    let known: Set<str> = Set.new()
+    let same = true
+    let before = ""
+    for k in choices_of(d.id)? {
+        if k.chosen == 1 { before.push("${k.label}, ") }
+        let picked = yes.contains(k.label) || (a.other is .Some(o) && o == k.label)
+        if picked != (k.chosen == 1) { same = false }
+        let _ = known.insert(k.label.clone())
+    }
+    for y in a.yes {
+        if !known.contains(y) { fail Refused { why: "\"$y\" is not an option of \"${a.key}\". Put an answer of the user's own in \"other\"." } }
+    }
+    if a.other is .Some(o) { if !known.contains(o) { same = false } }
+    if d.answered == 1 {
+        if same && !a.change { return "already answered: ${a.key}" }
+        if !a.change { fail Refused { why: "\"${a.key}\" was already answered: $before\"${d.quote}\". Tell the user that, and set \"change\": true only once they say it should change." } }
+        fresh(a.project, a.seen)?
+    }
+    if a.other is .Some(o) {
+        let _ = yes.insert(o.clone())
+        let _ = sql.exec("INSERT INTO choice(decision, label, detail) VALUES(?, ?, '') ON CONFLICT DO NOTHING", [sql.int(d.id), sql.text(o)])?
+    }
+    for k in choices_of(d.id)? {
+        let _ = sql.exec("UPDATE choice SET chosen = ? WHERE id = ?", [sql.int(if yes.contains(k.label) { 1 } else { 0 }), sql.int(k.id)])?
+    }
+    let _ = sql.exec("UPDATE decision SET answered_at = unixepoch(), quote = ? WHERE id = ?", [sql.text(a.quote), sql.int(d.id)])?
+    log("answered", d.id)?
+    let since = if d.answered == 1 { a.seen ?? 0 } else { asked_at(a.project, a.key)? }
+    let left = ""
+    for k in tree(a.project)?.decisions { if k.parent == d.id && !yes.contains(k.via) { left.push(" [${k.key}]") } }
+    if !left.is_empty() { left = "\nThese followed from the old answer:$left. Ask the user whether they still hold." }
+    "answered: ${a.key}$left${seen_after(a.project, since, a.key)?}"
+}
+
+/// Takes back a question that has no answer and that nothing followed from.
+pub fn withdraw(a: Withdraw) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    sql.tx_write() { mut tx =>
+        provide { sql.InTx(tx.id()) } { withdraw_in(a)? }
+    }?
+}
+
+fn withdraw_in(a: Withdraw) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    current(a.project)?
+    let .Some(d) = find(a.project, a.key)? else { fail Refused { why: "there is no decision \"${a.key}\" in \"${a.project}\"" } }
+    if d.answered == 1 { fail Refused { why: "\"${a.key}\" has the user's answer, so it stays: \"${d.quote}\"" } }
+    for o in tree(a.project)?.decisions { if o.parent == d.id { fail Refused { why: "\"${o.key}\" follows from \"${a.key}\"" } } }
+    log("withdrawn", d.id)?
+    let _ = sql.exec("DELETE FROM choice WHERE decision = ?", [sql.int(d.id)])?
+    let _ = sql.exec("DELETE FROM decision WHERE id = ?", [sql.int(d.id)])?
+    "withdrawn: ${a.key}${seen_after(a.project, asked_at(a.project, a.key)?, a.key)?}"
+}
+
+@derive(sql.Row) struct Name { name: str }
+
+/// What a project that was renamed is called now.
+fn moved(project: str) -> Option<Name> needs { sql.Db } fails { sql.Error } {
+    sql.query_opt<Name>("SELECT picked AS name FROM event WHERE project = ? AND kind = 'renamed' ORDER BY id DESC LIMIT 1", [sql.text(project.trim())])?
+}
+
+/// Refuses a name the project no longer has, so that nobody starts a second tree under it.
+fn current(project: str) needs { sql.Db } fails { sql.Error, Refused } {
+    if moved(project)? is .Some(to) { fail Refused { why: "\"$project\" is now called \"${to.name}\". Run: opinions tree \"${to.name}\", and use that name" } }
+}
+
+/// The name as the project has it now, for the window that has it open.
+fn name_now(project: str) -> str needs { sql.Db } fails { sql.Error } {
+    if moved(project)? is .Some(to) { return to.name.clone() }
+    if sql.query_opt<Name>("SELECT project AS name FROM decision WHERE project = ? ORDER BY id LIMIT 1", [sql.text(project)])? is .Some(as_is) { return as_is.name.clone() }
+    project.clone()
+}
+
+/// Gives a project another name, with its whole history.
+pub fn rename(old: str, new: str) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    need("new name", new, MAX_LABEL)?
+    sql.tx_write() { mut tx =>
+        provide { sql.InTx(tx.id()) } { rename_in(old.trim(), new.trim())? }
+    }?
+}
+
+fn rename_in(old: str, new: str) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    if moved(old)? is .Some(to) { if to.name == new { return "already renamed: $new" } }
+    current(old)?
+    if tree(old)?.decisions.is_empty() { fail Refused { why: "there is no project \"$old\"" } }
+    // Names that differ only in capitals are one project.
+    if sql.query_one<Id>("SELECT count(*) AS id FROM decision WHERE project = ? AND project != ?", [sql.text(new), sql.text(old)])?.id > 0 {
+        fail Refused { why: "there already is a project \"$new\"" }
+    }
+    // An agent may still write to a name another project had. Only its own old names are free to go back to.
+    let last = new.clone()
+    while moved(last)? is .Some(to) { last = to.name.clone() }
+    if moved(new)? is .Some(_) && tree(last)?.newest != tree(old)?.newest {
+        fail Refused { why: "\"$new\" is an old name of \"$last\". Pick another" }
+    }
+    let _ = sql.exec("DELETE FROM event WHERE project = ? AND kind = 'renamed'", [sql.text(new)])?
+    let _ = sql.exec("UPDATE decision SET project = ? WHERE project = ?", [sql.text(new), sql.text(old)])?
+    let _ = sql.exec("UPDATE event SET project = ? WHERE project = ?", [sql.text(new), sql.text(old)])?
+    if tree(old)?.decisions.is_empty() {
+        let _ = sql.exec("INSERT INTO event(project, key, kind, picked, quote, body, at) VALUES(?, '', 'renamed', ?, '', '{}', unixepoch())", [sql.text(old), sql.text(new)])?
+    }
+    "renamed: $new"
+}
+
+pub fn projects() -> Vec<Project> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<Project>("SELECT min(project) AS name, count(*) AS total, sum(answered_at IS NULL) AS waiting FROM decision GROUP BY project ORDER BY max(max(asked_at, coalesce(answered_at, 0))) DESC, name", [])?
+}
+
+/// One project's decisions, oldest first, with their options.
+@derive(Eq) pub struct Tree {
+    pub decisions: Vec<Decision> = []
+    pub choices: Vec<Choice> = []
+    /// The number of the project's newest entry, for "seen"; 0 when there is none.
+    pub seen: i64 = 0
+    /// The decision that was asked, answered or changed last; 0 when there is none.
+    pub newest: i64 = 0
+}
+
+/// The same, all of it from one moment, however many are writing.
+pub fn look(project: str) -> Tree needs { sql.Db } fails { sql.Error } {
+    sql.tx() { mut tx => provide { sql.InTx(tx.id()) } { tree(project)? } }?
+}
+
+fn tree(project: str) -> Tree needs { sql.Db } fails { sql.Error } {
+    let t = Tree {
+        decisions: sql.query_as<Decision>(
+            "SELECT d.id, d.key, d.question, d.why, d.author, d.quote, d.answered_at IS NOT NULL AS answered, coalesce(c.decision, 0) AS parent, coalesce(c.label, '') AS via, '' AS earlier FROM decision d LEFT JOIN choice c ON c.id = d.after_choice WHERE d.project = ? ORDER BY d.id",
+            [sql.text(project.trim())],
+        )?
+        choices: sql.query_as<Choice>(
+            "SELECT c.id, c.decision, c.label, c.detail, c.chosen FROM choice c JOIN decision d ON d.id = c.decision WHERE d.project = ? ORDER BY c.id",
+            [sql.text(project.trim())],
+        )?
+        seen: sql.query_one<Id>("SELECT coalesce(max(id), 0) AS id FROM event WHERE project = ?", [sql.text(project.trim())])?.id
+    }
+    if sql.query_opt<Id>("SELECT d.id AS id FROM event e JOIN decision d ON d.project = e.project AND d.key = e.key COLLATE NOCASE WHERE e.project = ? ORDER BY e.id DESC LIMIT 1", [sql.text(project.trim())])? is .Some(d) { t.newest = d.id }
+    // Every answer but the last one, on the decision it was given to.
+    let said = sql.query_as<Said>("SELECT key, picked, quote FROM event WHERE project = ? AND quote != '' ORDER BY id", [sql.text(project.trim())])?
+    for i in 0..t.decisions.len() {
+        let last = ""
+        let all = ""
+        for e in said {
+            if e.key != t.decisions[i].key { continue }
+            if !last.is_empty() {
+                if !all.is_empty() { all.push("\n") }
+                all.push(last)
+            }
+            last = "${e.picked}: “${e.quote}”"
+        }
+        t.decisions[i].earlier = all
+    }
+    t
+}
+@derive(sql.Row) struct Said { key: str, picked: str, quote: str }
+
+/// The tree as text, with the keys an agent needs to attach the next question.
+pub fn Tree.show(t: Tree) -> str {
+    let out = ""
+    t.show_below(0, 0, mut out)
+    out
+}
+
+fn Tree.answered(t: Tree, id: i64) -> bool {
+    for d in t.decisions { if d.id == id { return d.answered == 1 } }
+    false
+}
+
+fn Tree.show_below(t: Tree, parent: i64, depth: u64, mut out: str) {
+    for d in t.decisions {
+        if d.parent != parent { continue }
+        let pad = ""
+        for _ in 0..depth { pad.push("    ") }
+        if !d.via.is_empty() {
+            let gone = ""
+            for c in t.choices { if c.decision == parent && c.label == d.via && c.chosen == 0 && t.answered(parent) { gone = " (no longer the user's answer, so don't rely on what is below)" } }
+            out.push("${pad}after \"${d.via}\"$gone:\n")
+        }
+        out.push("${pad}[${d.key}] ${d.question}\n")
+        for c in t.choices {
+            if c.decision != d.id { continue }
+            let mark = if d.answered == 0 { "?" } else if c.chosen == 1 { "yes" } else { "no" }
+            out.push("${pad}  $mark: ${c.label}\n")
+        }
+        if !d.quote.is_empty() { out.push("${pad}  said: \"${d.quote}\"\n") }
+        if d.answered == 0 && !d.author.is_empty() { out.push("${pad}  asked by: ${d.author}\n") }
+        if !d.earlier.is_empty() { for was in d.earlier.split("\n") { out.push("${pad}  before: $was\n") } }
+        t.show_below(d.id, depth + 1, mut out)
+    }
+}

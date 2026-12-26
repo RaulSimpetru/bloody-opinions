@@ -1,0 +1,242 @@
+namespace opinions
+
+fn question(key: str, move after: Option<After>) -> Ask needs { sql.Db } fails { sql.Error } {
+    Ask { seen: .Some(tree("app")?.seen), project: "app", key: key.clone(), question: "What about $key?", options: [NewChoice { label: "A" }, NewChoice { label: "B" }], after: move after }
+}
+fn say(key: str, yes: str) -> Answer { Answer { project: "app", key: key.clone(), yes: [yes.clone()], other: .None, quote: "take $yes", seen: .None } }
+
+test "a question grows from the option that led to it" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let _ = ask(question("one", .None)?)?
+        let _ = answer(say("one", "B"))?
+        let _ = ask(question("two", .Some(After { key: "one", option: "B" }))?)?
+        let t = tree("APP")?
+        assert t.decisions.len() == 2 && t.decisions[1].parent == t.decisions[0].id && t.decisions[1].via == "B"
+        assert t.show() == "[one] What about one?\n  no: A\n  yes: B\n  said: \"take B\"\n    after \"B\":\n    [two] What about two?\n      ?: A\n      ?: B\n"
+        let p = projects()?
+        assert p.len() == 1 && p[0].total == 2 && p[0].waiting == 1
+    }
+}
+
+test "retrying changes nothing, and a different question or answer is refused" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let _ = ask(question("one", .None)?)?
+        assert ask(question("one", .None)?)? == "already recorded: one\nseen: 1"
+        let other = question("one", .None)?
+        other.question = "Something else?"
+        assert (ask(other) catch { Refused { .. } => "refused", _ => ? }) == "refused"
+        let _ = answer(say("one", "A"))?
+        assert answer(say("one", "A"))? == "already answered: one"
+        assert (answer(say("one", "B")) catch { Refused { .. } => "refused", _ => ? }) == "refused"
+        assert tree("app")?.choices[0].chosen == 1
+        let changed = say("one", "B")
+        changed.change = true
+        changed.seen = .Some(tree("app")?.seen)
+        let _ = answer(changed)?
+        let t = tree("app")?
+        assert t.choices[0].chosen == 0 && t.choices[1].chosen == 1
+    }
+}
+
+test "an answer outside the options is added, unknown names are refused" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let _ = ask(question("one", .None)?)?
+        assert (answer(say("one", "C")) catch { Refused { .. } => "refused", _ => ? }) == "refused"
+        assert (ask(question("two", .Some(After { key: "one", option: "C" }))?) catch { Refused { .. } => "refused", _ => ? }) == "refused"
+        assert (ask(question("two", .Some(After { key: "zero", option: "A" }))?) catch { Refused { .. } => "refused", _ => ? }) == "refused"
+        let own = Answer { project: "app", key: "one", yes: [], other: .Some("C"), quote: "neither, do C", seen: .None }
+        let _ = answer(own)?
+        let t = tree("app")?
+        assert t.decisions.len() == 1 && t.choices.len() == 3 && t.choices[2].chosen == 1 && t.choices[0].chosen == 0
+    }
+}
+
+test "a question is refused when someone else added one since the tree was read" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let mine = question("backups", .None)?
+        let _ = ask(question("backup", .None)?)?
+        assert (ask(mine) catch { Refused { why } => why, _ => ? }).contains("[backup] What about backup?")
+        mine.seen = .None
+        assert (ask(mine) catch { Refused { .. } => "refused", _ => ? }) == "refused"
+        assert tree("app")?.decisions.len() == 1
+        assert ask(question("backups", .None)?)?.starts_with("recorded: backups")
+    }
+}
+
+fn no(move what: str) -> bool { what.starts_with("refused: ") }
+fn asked(a: Ask) -> str needs { sql.Db } fails { sql.Error } { ask(a) catch { Refused { why } => "refused: $why", e => fail e } }
+fn told(a: Answer) -> str needs { sql.Db } fails { sql.Error } { answer(a) catch { Refused { why } => "refused: $why", e => fail e } }
+fn undone(key: str) -> str needs { sql.Db } fails { sql.Error } {
+    withdraw(Withdraw { project: "app", key: key.clone() }) catch { Refused { why } => "refused: $why", e => fail e }
+}
+
+test "only a question without an answer can be withdrawn, and its key is not used again" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let _ = ask(question("one", .None)?)?
+        let _ = answer(say("one", "A"))?
+        let _ = ask(question("two", .None)?)?
+        let _ = ask(question("three", .Some(After { key: "two", option: "A" }))?)?
+        assert no(undone("one")?) && no(undone("two")?)
+        let stale = question("mine", .None)?
+        assert undone("three")? == "withdrawn: three\nseen: 5"
+        assert no(asked(stale)?) && no(asked(question("three", .None)?)?)
+        let t = tree("app")?
+        assert t.decisions.len() == 2 && t.choices.len() == 4
+    }
+}
+
+test "a changed answer keeps the old one, and is refused when the project moved on" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let _ = ask(question("one", .None)?)?
+        let _ = answer(say("one", "A"))?
+        let _ = ask(question("next", .Some(After { key: "one", option: "A" }))?)?
+        let stale = tree("app")?.seen
+        let _ = ask(question("two", .None)?)?
+        let new = say("one", "B")
+        new.change = true
+        assert no(told(new)?)
+        new.seen = .Some(stale)
+        assert told(new)?.contains("asked: [two]")
+        assert tree("app")?.decisions[0].quote == "take A"
+        new.seen = .Some(tree("app")?.seen)
+        assert told(new)?.contains("followed from the old answer: [next]")
+        let d = tree("app")?.decisions[0].clone()
+        assert d.quote == "take B" && d.earlier == "A: “take A”"
+        // Better words for the same choice count as a change too.
+        new.quote = "B, for speed"
+        new.seen = .Some(tree("app")?.seen)
+        let _ = answer(new)?
+        assert tree("app")?.decisions[0].quote == "B, for speed"
+        assert tree("app")?.decisions[0].earlier == "A: “take A”\nB: “take B”"
+    }
+}
+
+test "questions that only look alike are not taken for each other" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let _ = ask(question("one", .None)?)?
+        let _ = ask(question("two", .None)?)?
+        let _ = ask(question("three", .Some(After { key: "one", option: "A" }))?)?
+        assert no(asked(question("three", .Some(After { key: "two", option: "A" }))?)?)
+        assert no(asked(question("three", .None)?)?)
+        let fewer = question("two", .None)?
+        fewer.options = [NewChoice { label: "A" }]
+        assert no(asked(fewer)?)
+        let loud = question("two", .None)?
+        loud.key = " TWO "
+        assert asked(loud)?.starts_with("already recorded: two")
+        // Nothing follows from what was not chosen, and an answer chooses something.
+        let _ = answer(say("one", "A"))?
+        assert no(asked(question("four", .Some(After { key: "one", option: "B" }))?)?)
+        let none = say("two", "A")
+        none.yes = []
+        assert no(told(none)?)
+    }
+}
+
+test "a database from before the history gets one" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let _ = ask(question("one", .None)?)?
+        let _ = answer(say("one", "A"))?
+        let _ = sql.exec("DELETE FROM event", [])?
+        assert tree("app")?.seen == 0
+        prepare()?
+        prepare()?
+        assert sql.query_one<Id>("SELECT count(*) AS id FROM event", [])?.id == 1 && tree("app")?.seen > 0
+    }
+}
+
+fn named(old: str, new: str) -> str needs { sql.Db } fails { sql.Error } { rename(old, new) catch { Refused { why } => "refused: $why", e => fail e } }
+
+test "a renamed project keeps everything, and its old name points to the new one" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let _ = ask(question("one", .None)?)?
+        let _ = answer(say("one", "A"))?
+        let _ = ask(question("gone", .None)?)?
+        let _ = undone("gone")?
+        let _ = ask(question("two", .Some(After { key: "one", option: "A" }))?)?
+        let other = question("one", .None)?
+        other.project = "other"
+        other.seen = .Some(0)
+        let _ = ask(other)?
+        let before = tree("app")?
+        let late = question("three", .None)?
+        let s = App { current: "app" }
+        let _ = s.refresh()?
+        assert no(named("app", "other")?) && no(named("nothing", "new")?) && no(named("app", " ")?)
+        assert named("app", "shop")? == "renamed: shop"
+        assert named("app", "shop")?.starts_with("already renamed: shop")
+        assert tree("shop")? == before && tree("other")?.decisions.len() == 1 && projects()?.len() == 2
+        let _ = s.refresh()?
+        assert s.current == "shop" && s.tree == before && !s.busy()
+        // An agent that still has the old name is told, whatever number it sends.
+        assert asked(late)?.contains("is now called \"shop\"")
+        late.seen = .Some(0)
+        assert no(asked(late)?) && told(say("two", "A"))?.contains("is now called") && no(undone("two")?)
+        late.project = "shop"
+        late.seen = .Some(before.seen)
+        assert asked(late)?.starts_with("recorded: three")
+        // A withdrawn key stays taken.
+        let again = late.clone()
+        again.key = "gone"
+        again.seen = .Some(tree("shop")?.seen)
+        assert asked(again)?.contains("was withdrawn")
+        // Only the capitals, and back to the first name.
+        assert named("shop", "Shop")?.starts_with("renamed: Shop")
+        let _ = s.refresh()?
+        assert s.current == "Shop" && (s.projects[0].name == "Shop" || s.projects[1].name == "Shop")
+        assert named("Shop", "app")?.starts_with("renamed: app")
+        assert told(say("two", "A"))?.starts_with("answered: two") && tree("app")?.decisions.len() == 3
+        // "Shop" still leads to this project, so no other may take it.
+        assert named("other", "Shop")?.contains("old name of \"app\"")
+        assert named("app", "x")?.starts_with("renamed") && named("x", "y")?.starts_with("renamed")
+        assert no(named("other", "app")?) && named("y", "app")?.starts_with("renamed: app")
+        // The last one touched, not the last one asked.
+        assert tree("app")?.newest == tree("app")?.decisions[1].id && tree("other")?.newest == tree("other")?.decisions[0].id
+    }
+}
+
+test "an answer shows what others wrote meanwhile before it gives out a new number" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let mine = question("one", .None)?
+        let _ = ask(mine)?
+        let _ = ask(question("theirs", .None)?)?
+        assert asked(mine)? == "already recorded: one\nWritten here meanwhile:\nasked: [theirs] What about theirs?\nseen: 2"
+        assert told(say("one", "A"))? == "answered: one\nWritten here meanwhile:\nasked: [theirs] What about theirs?\nseen: 3"
+        // Nothing new for whoever changes an answer with the newest number.
+        let new = say("one", "B")
+        new.change = true
+        new.seen = .Some(3)
+        assert told(new)? == "answered: one\nseen: 4"
+        // More than fits in a reply gives no number at all, so the tree has to be read.
+        for n in 0..9u64 { let _ = ask(question("more$n", .None)?)? }
+        let late = told(say("theirs", "A"))?
+        assert !late.contains("seen:") && late.contains("Run: opinions tree app")
+    }
+}
+
+test "what followed from a dropped answer says so in the tree" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        let _ = ask(question("one", .None)?)?
+        // Nothing is dropped while the first question still waits.
+        let _ = ask(question("two", .Some(After { key: "one", option: "A" }))?)?
+        assert !tree("app")?.show().contains("no longer")
+        let _ = answer(say("one", "A"))?
+        assert !tree("app")?.show().contains("no longer")
+        let new = say("one", "B")
+        new.change = true
+        new.seen = .Some(tree("app")?.seen)
+        let _ = answer(new)?
+        assert tree("app")?.show().contains("after \"A\" (no longer the user's answer, so don't rely on what is below):\n    [two]")
+    }
+}

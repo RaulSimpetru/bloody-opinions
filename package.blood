@@ -1,0 +1,17 @@
+/// Bloody Opinions: what the agents asked the user, what they said yes and no to, and what followed from it.
+Package {
+    name: "opinions"
+    version: "0.1.0"
+    entry: "opinions.main"
+    toolchain: "0.0.22"
+    ffi: Ffi {
+        symbols: ["blood_mac_register_material", "opinions_still", "opinions_backup"]
+        macos: Link { c_sources: ["still.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+    }
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    grants: [Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }]
+}

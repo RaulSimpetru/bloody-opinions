@@ -1,0 +1,82 @@
+/// Without arguments: the window. With them: the commands agents use to write.
+namespace opinions
+
+const HELP: str = """
+opinions                  open the window
+opinions projects         list the projects
+opinions tree PROJECT    print a project's tree, with the keys and its "seen" number
+opinions ask              record a question; JSON on stdin:
+  {"project":"app","key":"storage","question":"Where is the data kept?","why":"optional",
+   "options":[{"label":"SQLite","detail":"optional"},{"label":"Cloud"}],
+   "after":{"key":"platform","option":"Mac app"},"author":"claude, sync work","seen":12}
+  "after" is the earlier decision and the option this one follows. Leave it out to start a tree.
+  "seen" is the number the last command on this project printed (0 for a new project). If someone
+  else has written to it since, yours is refused and you are shown what is new.
+opinions answer           record the user's answer; JSON on stdin:
+  {"project":"app","key":"storage","yes":["SQLite"],"quote":"the user's exact words"}
+  Options not in "yes" become no. "other":"..." adds an answer that wasn't an option.
+  "change":true with "seen" replaces an earlier answer, once the user confirmed it.
+opinions withdraw         take back a question that has no answer; JSON on stdin:
+  {"project":"app","key":"storage"}
+opinions rename OLD NEW  give a project another name; its decisions and history move along
+"""
+
+fn path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("OPINIONS_DB") ?? "${std.sys.Env.var("HOME") ?? "."}/Library/Application Support/Bloody Opinions/opinions.db"
+}
+
+fn stdin() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let b = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut b)? > 0 {}
+    b.to_str()?
+}
+
+fn command(args: [str]) -> str needs { sql.Db, std.sys.Stdio } fails { sql.Error, Refused, std.json.Bad, std.sys.IoError, std.Malformed } {
+    prepare()?
+    if args[0] == "ask" { return "${ask(std.json.decode<Ask>(stdin()?)?)?}\n" }
+    if args[0] == "answer" { return "${answer(std.json.decode<Answer>(stdin()?)?)?}\n" }
+    if args[0] == "withdraw" { return "${withdraw(std.json.decode<Withdraw>(stdin()?)?)?}\n" }
+    if args[0] == "projects" {
+        let out = ""
+        for p in projects()? { out.push("${p.name}: ${p.total} decisions, ${p.waiting} waiting\n") }
+        return out
+    }
+    if args[0] == "rename" && args.len() == 3 { return "${rename(args[1], args[2])?}\n" }
+    if args[0] == "tree" && args.len() == 2 {
+        let t = look(args[1])?
+        if t.decisions.is_empty() {
+            current(args[1])?
+            let names = ""
+            for p in projects()? { names.push("\n${p.name}") }
+            fail Refused { why: "there is no project \"${args[1]}\". There are:$names\nIf yours really is new, ask its first question with \"seen\": 0" }
+        }
+        return "${t.show()}seen: ${t.seen}\n"
+    }
+    fail Refused { why: "unknown command. Run: opinions help" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, Skin } {
+        let args = std.os.args()
+        if !args.is_empty() && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+            std.sys.Stdio.write_out(std.bytes.of_str(HELP)) ?? ()
+            return 0
+        }
+        // From before the day's first write.
+        if !args.is_empty() { Skin.backup() }
+        try {
+            provide { sql.sqlite.Open(path(), busy_ms: 10_000) } {
+                if args.is_empty() { window()? } else {
+                    std.sys.Stdio.write_out(std.bytes.of_str(command(args)?))?
+                    0
+                }
+            }
+        } catch {
+            Refused { why } => { std.sys.Stdio.eprintln("refused: $why"); 1 }
+            std.json.Bad { .. } => { std.sys.Stdio.eprintln("refused: that JSON doesn't fit. Run: opinions help"); 1 }
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("failed: could not read or write"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("refused: the input isn't UTF-8 text"); 1 }
+            e => { std.sys.Stdio.eprintln("failed: $e"); 1 }
+        }
+    }
+}
