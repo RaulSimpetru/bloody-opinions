@@ -23,6 +23,8 @@ jobs:
             xvfb openbox imagemagick x11-utils mesa-vulkan-drivers fonts-noto-core
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
           cd "$RUNNER_TEMP"
+          # Blood 0.0.22 turns inline assembly off, but its own window library needs it on Linux (fixed in 0.0.24).
+          printf '#!/bin/sh\nexec /usr/lib/llvm-19/bin/clang "$@" -fgnu-inline-asm\n' > cc; chmod +x cc; echo "BLOOD_CC=$PWD/cc" >> "$GITHUB_ENV"
           gh release download "$WGPU" -R gfx-rs/wgpu-native -p wgpu-linux-x86_64-release.zip
           echo "$WGPU_SHA256  wgpu-linux-x86_64-release.zip" | sha256sum -c
           sudo unzip -q wgpu-linux-x86_64-release.zip -d /usr/local; sudo ldconfig
