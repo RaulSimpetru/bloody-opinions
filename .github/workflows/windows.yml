@@ -40,8 +40,9 @@ jobs:
         run: blood test
       - name: Try it
         run: |
+          $env:TMP = $env:TEMP = "$env:RUNNER_TEMP\try"; mkdir $env:TMP | Out-Null
           python demo.py 0.1 "out\Bloody Opinions\Bloody Opinions.exe"
-          if ($LASTEXITCODE) { exit 1 }
+          $demo = $LASTEXITCODE
           Start-Sleep 6
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -49,6 +50,10 @@ jobs:
           [Drawing.Graphics]::FromImage($p).CopyFromScreen(0, 0, 0, 0, $p.Size)
           $p.Save("$PWD\window.png")
           if (-not (Get-Process 'Bloody Opinions' -ErrorAction SilentlyContinue)) { throw 'the window is gone' }
+          if ($demo) { exit 1 }
+          # Agents write while the window reads.
+          python many.py "out\Bloody Opinions\opinions.exe" (Get-ChildItem $env:TMP -Recurse -Filter demo.db).FullName
+          if ($LASTEXITCODE) { exit 1 }
           Get-Process 'Bloody Opinions' | Stop-Process
           mkdir "$HOME\.claude" -Force | Out-Null
           & 'out\Bloody Opinions\install.ps1'

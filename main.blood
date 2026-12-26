@@ -67,6 +67,8 @@ pub fn main() -> u8 {
         // From before the day's first write.
         if std.os.target_os() == 1 && !args.is_empty() { Skin.backup() }
         try {
+            // Not the file itself, see App.reread.
+            if std.os.target_os() == 2 && args.is_empty() { return provide { sql.sqlite.Memory() } { window()? } }
             provide { sql.sqlite.Open(path(), busy_ms: 10_000) } {
                 if args.is_empty() { window()? } else {
                     std.sys.Stdio.write_out(std.bytes.of_str(command(args)?))?

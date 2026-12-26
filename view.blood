@@ -58,6 +58,16 @@ fn App.refresh(mut s: App) -> bool needs { sql.Db } fails { sql.Error } {
     true
 }
 
+/// Reads the database again. Blood's SQLite keeps the file to itself on Windows for as long as it is open
+/// (anomalyco/blood#1423), so there the window opens it only to read, and agents can write in between.
+fn App.reread(mut s: App) -> bool needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    if std.os.target_os() != 2 { return s.refresh()? }
+    provide { sql.sqlite.Open(path(), busy_ms: 500) } {
+        prepare()?
+        s.refresh()?
+    }
+}
+
 /// Starts the story of every decision that is new or was just answered. A project that is opened
 /// is simply there.
 fn App.tell(mut s: App) {
@@ -517,14 +527,14 @@ fn load_font(mut sh: ui.Window) needs { ui.WindowHost } {
     let _ = sh.font(BOLD, face, 3)
 }
 
-fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Process } fails { sql.Error } {
+fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
     prepare()?
     let sh = ui.Window.open(1120.0, 760.0, "Bloody Opinions", .Light, ui.SurfaceMode.Standard { min_w_pt: 560.0, min_h_pt: 360.0 })
     if !sh.is_open() { return 2 }
     defer sh.close()
     load_font(mut sh)
     let s = App { flow: Flow { on: dress(sh), dark: still_of(sh) >= 4 } }
-    let _ = s.refresh()?
+    let _ = s.reread() catch { e => if std.os.target_os() == 2 { false } else { fail e } }
     if s.flow.dark { let _ = sh.set_theme(.Dark) }
     let w = ui.Scene.open<Msg>(1024, 1120.0, 760.0)
     let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
@@ -549,7 +559,7 @@ fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Pr
             // A busy database is read again a second later; what's on screen stays.
             let (map, most) = bottom(w)
             let there = s.current == shown && w.scroll_of(map) >= most - 4.0
-            if (s.refresh() catch { _ => false }) {
+            if (s.reread() catch { _ => false }) {
                 w.invalidate()
                 followed = w.scroll_of(map)
                 follow_until = if there { now + 3_000_000_000 } else { now }
