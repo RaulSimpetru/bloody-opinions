@@ -42,6 +42,7 @@ jobs:
           d=out/bloody-opinions; mkdir -p $d/lib
           blood build --release -o $d/opinions
           cp /usr/local/lib/libwgpu_native.so $d/lib/
+          gh api "repos/gfx-rs/wgpu-native/contents/LICENSE.MIT?ref=$WGPU" -H "Accept: application/vnd.github.raw" > $d/lib/LICENSE-wgpu
           patchelf --set-rpath '$ORIGIN/lib' $d/opinions
           cp -R linux/install.sh skills/recording-decisions icon.svg LICENSE $d/
           ldd $d/opinions; objdump -T $d/opinions $d/lib/*.so | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
