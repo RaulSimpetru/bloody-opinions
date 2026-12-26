@@ -24,7 +24,9 @@ opinions rename OLD NEW  give a project another name; its decisions and history 
 fn path() -> str needs { std.sys.Env } {
     if std.sys.Env.var("OPINIONS_DB") is .Some(p) { return p }
     if std.os.target_os() == 2 { return "${std.sys.Env.var("APPDATA") ?? "."}/Bloody Opinions/opinions.db" }
-    "${std.sys.Env.var("HOME") ?? "."}/Library/Application Support/Bloody Opinions/opinions.db"
+    let home = std.sys.Env.var("HOME") ?? "."
+    if std.os.target_os() == 0 { return "${std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share"}/bloody-opinions/opinions.db" }
+    "$home/Library/Application Support/Bloody Opinions/opinions.db"
 }
 
 fn stdin() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {

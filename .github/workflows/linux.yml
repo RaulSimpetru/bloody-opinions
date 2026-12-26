@@ -1,0 +1,61 @@
+# Builds and tries the Linux version. For a tag, it also adds the archive to the release.
+name: Linux
+on:
+  push: { branches: [main], tags: ['v*'], paths-ignore: ['**.md'] }
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_VERSION: 0.0.22
+      BLOOD_CPU: x86-64
+      WGPU: v29.0.1.1
+      WGPU_SHA256: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy clang-19 lld-19 patchelf libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev \
+            xvfb openbox imagemagick x11-utils mesa-vulkan-drivers fonts-noto-core
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+          cd "$RUNNER_TEMP"
+          gh release download "$WGPU" -R gfx-rs/wgpu-native -p wgpu-linux-x86_64-release.zip
+          echo "$WGPU_SHA256  wgpu-linux-x86_64-release.zip" | sha256sum -c
+          sudo unzip -q wgpu-linux-x86_64-release.zip -d /usr/local; sudo ldconfig
+          gh release download "v$BLOOD_VERSION" -R anomalyco/blood -p '*linux-x86_64.tar.gz' -p SHA256SUMS.txt
+          grep linux-x86_64 SHA256SUMS.txt | sha256sum -c
+          mkdir blood; tar xzf "blood-$BLOOD_VERSION-linux-x86_64.tar.gz" -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          clang --version | head -1; blood --version; blood pkg fetch
+          d=out/bloody-opinions; mkdir -p $d/lib
+          blood build --release -o $d/opinions
+          cp /usr/local/lib/libwgpu_native.so $d/lib/
+          patchelf --set-rpath '$ORIGIN/lib' $d/opinions
+          cp -R linux/install.sh skills/recording-decisions icon.svg LICENSE $d/
+          ldd $d/opinions; objdump -T $d/opinions $d/lib/*.so | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+      - name: Test
+        run: blood test
+      - name: Try it
+        run: |
+          mkdir "$RUNNER_TEMP/try" ~/.claude; export TMPDIR="$RUNNER_TEMP/try" DISPLAY=:9; unset WAYLAND_DISPLAY
+          sudo rm /usr/local/lib/libwgpu_native*; sudo ldconfig
+          sh out/bloody-opinions/install.sh
+          ~/.local/bin/opinions projects; ls ~/.local/share/bloody-opinions; test -f ~/.claude/skills/recording-decisions/SKILL.md
+          Xvfb :9 -screen 0 1280x900x24 & sleep 2; openbox & sleep 1
+          python3 demo.py 0.1 ~/.local/bin/opinions; sleep 6
+          import -window root window.png
+          pgrep -f bin/opinions
+          python3 many.py ~/.local/bin/opinions "$(find "$TMPDIR" -name demo.db)"
+          tar czf Bloody-Opinions-linux.tar.gz -C out bloody-opinions
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux, path: "window.png\nBloody-Opinions-linux.tar.gz", if-no-files-found: ignore }
+      - name: Add to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: gh release upload "$GITHUB_REF_NAME" Bloody-Opinions-linux.tar.gz -R "$GITHUB_REPOSITORY" --clobber

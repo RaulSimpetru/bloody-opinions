@@ -522,9 +522,10 @@ fn arrive(mut w: ui.Scene<Msg>) {
 }
 
 fn load_font(mut sh: ui.Window) needs { ui.WindowHost } {
-    let face = if std.os.target_os() == 2 { "Segoe UI" } else { "Helvetica Neue" }
-    let _ = sh.font(PLAIN, face, 0)
-    let _ = sh.font(BOLD, face, 3)
+    // The first one this computer has: on a Mac, on Windows, then what Linux systems bring along.
+    for face in ["Helvetica Neue", "Segoe UI", "Noto Sans", "Adwaita Sans", "Cantarell", "Ubuntu", "Liberation Sans", "DejaVu Sans"] {
+        if sh.font(PLAIN, face, 0) && sh.font(BOLD, face, 3) { return }
+    }
 }
 
 fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
