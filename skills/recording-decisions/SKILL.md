@@ -33,6 +33,8 @@ If a question you recorded turns out to be a duplicate or no longer matters, tak
 
 When the user wants a project called something else, run `opinions rename OLD NEW`. Everything in it moves along.
 
+The user sorts the projects into groups in the window. Run `opinions group PROJECT NAME` only when they ask you to; without `NAME` it takes the project out of its group.
+
 ## When it refuses
 
 | It says | Do |

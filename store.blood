@@ -36,6 +36,16 @@ CREATE TABLE IF NOT EXISTS event(
     at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS event_of ON event(project, key);
+-- How the user sorts the projects in the window. No part of the history, so "seen" stays as it is.
+CREATE TABLE IF NOT EXISTS folder(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    folded INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS foldered(
+    project TEXT PRIMARY KEY COLLATE NOCASE,
+    folder INTEGER NOT NULL REFERENCES folder(id)
+);
 """
 
 // Short on purpose: the app is for seeing the shape of a project, not for reading reports.
@@ -75,7 +85,9 @@ pub struct Refused { pub why: str }
 
 @derive(std.Json) pub struct Withdraw { pub project: str, pub key: str }
 
-@derive(sql.Row, Eq) pub struct Project { pub name: str, pub total: i64, pub waiting: i64 }
+@derive(sql.Row, Eq) pub struct Project { pub name: str, pub total: i64, pub waiting: i64, pub folder: i64 = 0 }
+/// A group of projects. It is there for as long as a project is in it.
+@derive(sql.Row, Eq) pub struct Folder { pub id: i64, pub name: str, pub folded: i64 }
 @derive(sql.Row, Eq) pub struct Choice { pub id: i64, pub decision: i64, pub label: str, pub detail: str, pub chosen: i64 }
 @derive(sql.Row, Eq) pub struct Decision {
     pub id: i64
@@ -362,6 +374,9 @@ fn rename_in(old: str, new: str) -> str needs { sql.Db } fails { sql.Error, Refu
     let _ = sql.exec("DELETE FROM event WHERE project = ? AND kind = 'renamed'", [sql.text(new)])?
     let _ = sql.exec("UPDATE decision SET project = ? WHERE project = ?", [sql.text(new), sql.text(old)])?
     let _ = sql.exec("UPDATE event SET project = ? WHERE project = ?", [sql.text(new), sql.text(old)])?
+    // A project whose questions were all withdrawn can have left its place behind.
+    let _ = sql.exec("DELETE FROM foldered WHERE project = ? AND project != ?", [sql.text(new), sql.text(old)])?
+    let _ = sql.exec("UPDATE foldered SET project = ? WHERE project = ?", [sql.text(new), sql.text(old)])?
     if tree(old)?.decisions.is_empty() {
         let _ = sql.exec("INSERT INTO event(project, key, kind, picked, quote, body, at) VALUES(?, '', 'renamed', ?, '', '{}', unixepoch())", [sql.text(old), sql.text(new)])?
     }
@@ -369,7 +384,55 @@ fn rename_in(old: str, new: str) -> str needs { sql.Db } fails { sql.Error, Refu
 }
 
 pub fn projects() -> Vec<Project> needs { sql.Db } fails { sql.Error } {
-    sql.query_as<Project>("SELECT min(project) AS name, count(*) AS total, sum(answered_at IS NULL) AS waiting FROM decision GROUP BY project ORDER BY max(max(asked_at, coalesce(answered_at, 0))) DESC, name", [])?
+    sql.query_as<Project>("SELECT min(project) AS name, count(*) AS total, sum(answered_at IS NULL) AS waiting, coalesce((SELECT f.folder FROM foldered f WHERE f.project = decision.project), 0) AS folder FROM decision GROUP BY project ORDER BY max(max(asked_at, coalesce(answered_at, 0))) DESC, name", [])?
+}
+
+/// The groups that have a project, in the order they were made.
+pub fn folders() -> Vec<Folder> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<Folder>("SELECT id, name, folded FROM folder WHERE id IN (SELECT f.folder FROM foldered f JOIN decision d ON d.project = f.project) ORDER BY id", [])?
+}
+
+/// Puts a project in the group of that name, which is made if there is none. No name takes it out of its group.
+pub fn sort_into(project: str, name: str) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    limit("group", name, MAX_LABEL)?
+    sql.tx_write() { mut tx =>
+        provide { sql.InTx(tx.id()) } { sort_in(project.trim(), name.trim())? }
+    }?
+}
+
+fn sort_in(project: str, name: str) -> str needs { sql.Db } fails { sql.Error, Refused } {
+    current(project)?
+    if tree(project)?.decisions.is_empty() { fail Refused { why: "there is no project \"$project\"" } }
+    let _ = sql.exec("DELETE FROM foldered WHERE project = ?", [sql.text(project)])?
+    if !name.is_empty() {
+        let _ = sql.exec("INSERT INTO folder(name) VALUES(?) ON CONFLICT DO NOTHING", [sql.text(name)])?
+        let _ = sql.exec("INSERT INTO foldered(project, folder) SELECT ?, id FROM folder WHERE name = ?", [sql.text(project), sql.text(name)])?
+    }
+    tidy()?
+    if name.is_empty() { "in no group: $project" } else { "in $name: $project" }
+}
+
+fn tidy() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("DELETE FROM folder WHERE id NOT IN (SELECT folder FROM foldered)", [])?
+}
+
+/// Gives a group another name. With the name of another group, the two become one.
+pub fn name_folder(id: i64, name: str) needs { sql.Db } fails { sql.Error, Refused } {
+    need("group", name, MAX_LABEL)?
+    sql.tx_write() { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            if sql.query_opt<Id>("SELECT id FROM folder WHERE name = ? AND id != ?", [sql.text(name.trim()), sql.int(id)])? is .Some(other) {
+                let _ = sql.exec("UPDATE foldered SET folder = ? WHERE folder = ?", [sql.int(other.id), sql.int(id)])?
+                tidy()?
+            } else {
+                let _ = sql.exec("UPDATE folder SET name = ? WHERE id = ?", [sql.text(name.trim()), sql.int(id)])?
+            }
+        }
+    }?
+}
+
+pub fn fold(id: i64, folded: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE folder SET folded = ? WHERE id = ?", [sql.int(if folded { 1 } else { 0 }), sql.int(id)])?
 }
 
 /// One project's decisions, oldest first, with their options.

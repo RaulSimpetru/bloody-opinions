@@ -19,6 +19,8 @@ opinions answer           record the user's answer; JSON on stdin:
 opinions withdraw         take back a question that has no answer; JSON on stdin:
   {"project":"app","key":"storage"}
 opinions rename OLD NEW  give a project another name; its decisions and history move along
+opinions group PROJECT NAME
+                          put a project in a group of the window's list; without NAME, take it out
 """
 
 fn path() -> str needs { std.sys.Env } {
@@ -42,10 +44,17 @@ fn command(args: [str]) -> str needs { sql.Db, std.sys.Stdio } fails { sql.Error
     if args[0] == "withdraw" { return "${withdraw(std.json.decode<Withdraw>(stdin()?)?)?}\n" }
     if args[0] == "projects" {
         let out = ""
-        for p in projects()? { out.push("${p.name}: ${p.total} decisions, ${p.waiting} waiting\n") }
+        let all = folders()?
+        for p in projects()? {
+            out.push("${p.name}: ${p.total} decisions, ${p.waiting} waiting")
+            for f in all { if f.id == p.folder { out.push(", in ${f.name}") } }
+            out.push("\n")
+        }
         return out
     }
     if args[0] == "rename" && args.len() == 3 { return "${rename(args[1], args[2])?}\n" }
+    if args[0] == "group" && args.len() == 2 { return "${sort_into(args[1], "")?}\n" }
+    if args[0] == "group" && args.len() == 3 { return "${sort_into(args[1], args[2])?}\n" }
     if args[0] == "tree" && args.len() == 2 {
         let t = look(args[1])?
         if t.decisions.is_empty() {

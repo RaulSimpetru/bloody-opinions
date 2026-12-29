@@ -1,7 +1,7 @@
 /// The window: projects on the left, the chosen project's decisions as a river from top to bottom.
 namespace opinions
 
-const SIDE: f32 = 210.0
+const SIDE: f32 = 264.0
 /// Side by side, a branch needs this much; under each other, this much is the least.
 const SPLIT: f32 = 380.0
 const NARROW: f32 = 300.0
@@ -14,13 +14,36 @@ const RED: u32 = 0xE4002B
 const PLAIN: u8 = ui.FACE_USER
 const BOLD: u8 = 17
 
-enum Msg { Project(str), Toggle(i64), Focus(i64) }
+enum Msg { Project(str), Toggle(i64), Focus(i64), Fold(i64), Drag(str, ui.DragEvent), Typed(str), Named, Unnamed }
+
+/// What the user did to the groups and what isn't in the database yet: a project into the group of
+/// that name, a group folded or not, a group's new name.
+enum Change { Sort(str, str), Fold(i64, bool), Name(i64, str) }
 
 /// When a decision's story started on the clock, and whether it had an answer.
 struct Born { id: i64, at: f64, answered: i64 }
 
+struct Place { x: f32 = 0.0, y: f32 = 0.0 }
+
 struct App {
     projects: Vec<Project> = []
+    folders: Vec<Folder> = []
+    todo: Vec<Change> = []
+    /// The project that is dragged, or that a new group is made for.
+    moving: str = ""
+    dragging: bool = false
+    /// The group under it.
+    over: i64 = NOWHERE
+    /// Where in the list it was taken, and how far it has come since.
+    held: Place = Place {}
+    moved: Place = Place {}
+    /// The group whose name is being typed, 0 for none, and what is typed so far.
+    naming: i64 = 0
+    draft: str = ""
+    /// The group that was clicked last, and when, to know a double click.
+    clicked: i64 = 0
+    clicked_at: u64 = 0
+    now: u64 = 0
     current: str = ""
     tree: Tree = Tree {}
     /// The decision showing its details, and the one drawn as the top; 0 for none.
@@ -33,10 +56,22 @@ struct App {
 }
 
 fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // A click anywhere else ends the typing.
+    if msg is .Project(_) || msg is .Fold(_) || msg is .Toggle(_) || msg is .Focus(_) { s.finish_name() }
     match move msg {
-        .Project(name) => { s.current = move name; s.focus = 0; s.opened = 0 }
+        .Project(name) => s.open(name)
         .Toggle(id) => s.opened = if s.opened == id { 0 } else { id }
         .Focus(id) => s.focus = id
+        .Fold(id) => {
+            // The second click undoes what the first one did.
+            for i in 0..s.folders.len() { if s.folders[i].id == id { s.folders[i].folded = 1 - s.folders[i].folded } }
+            s.todo.push(.Fold(id, s.folder(id).folded == 1))
+            if s.clicked == id && s.now - s.clicked_at < 500_000_000 { s.naming = id; s.draft = s.folder(id).name.clone(); s.clicked = 0 } else { s.clicked = id; s.clicked_at = s.now }
+        }
+        .Drag(name, ev) => s.drag(name, ev)
+        .Typed(text) => s.draft = move text
+        .Named => s.finish_name()
+        .Unnamed => s.naming = 0
     }
     move cmds
 }
@@ -44,12 +79,15 @@ fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 /// Reads the database again. True when something changed.
 // ponytail: rereads the whole open project every second; add a change counter if one ever holds thousands.
 fn App.refresh(mut s: App) -> bool needs { sql.Db } fails { sql.Error } {
+    s.save()?
     let all = projects()?
+    let folders = folders()?
     if s.current.is_empty() && !all.is_empty() { s.current = all[0].name.clone() }
     s.current = name_now(s.current)?
     let now = look(s.current)?
-    if all == s.projects && now == s.tree { return false }
+    if all == s.projects && folders == s.folders && now == s.tree { return false }
     s.projects = move all
+    s.folders = move folders
     s.tree = move now
     let there = false
     for d in s.tree.decisions { if d.id == s.focus { there = true } }
@@ -58,8 +96,28 @@ fn App.refresh(mut s: App) -> bool needs { sql.Db } fails { sql.Error } {
     true
 }
 
+fn App.open(mut s: App, name: str) { s.current = name.clone(); s.focus = 0; s.opened = 0 }
+
+/// Writes down how the user sorted the projects. This is all the window ever writes.
+fn App.save(mut s: App) needs { sql.Db } fails { sql.Error } {
+    while !s.todo.is_empty() {
+        try {
+            match s.todo[0] {
+                .Sort(project, name) => { let _ = sort_into(project, name)? }
+                .Fold(id, folded) => fold(id, folded)?
+                .Name(id, name) => name_folder(id, name)?
+            }
+        } catch {
+            // The project got another name or the group is gone: the list shows how it is now.
+            Refused { .. } => {}
+            e => fail e
+        }
+        let _ = s.todo.remove(0) ?? .Fold(0, false)
+    }
+}
+
 /// Reads the database again. Blood's SQLite keeps the file to itself on Windows for as long as it is open
-/// (anomalyco/blood#1423), so there the window opens it only to read, and agents can write in between.
+/// (anomalyco/blood#1423), so there the window opens it only for a moment, and agents can write in between.
 fn App.reread(mut s: App) -> bool needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
     if std.os.target_os() != 2 { return s.refresh()? }
     provide { sql.sqlite.Open(path(), busy_ms: 500) } {
@@ -142,23 +200,227 @@ fn draw(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-fn draw_side(s: App, mut v: ui.View<Msg>) {
-    let side = v.style(ui.Style { bg: .Some(rgb(s.flow.dark, PAPER)), pad: ui.Insets { left: 14.0, top: 48.0, right: 14.0, bottom: 16.0 } })
-    let name = v.style(ui.Style { font: ui.Font.sized(26.0, BOLD), color: .Some(rgb(s.flow.dark, INK)), pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 20.0 } })
-    let wait = ink(s.flow.dark, mut v, 13.0, BOLD, RED)
-    v.scroll("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, style: side }) { mut v =>
-        v.text("name", "Opinions", name)
+/// One line of the list on the left, `y` from its top.
+struct Row { kind: u8, y: f32, folder: i64 = 0, at: u64 = 0 }
+const HEAD: u8 = 0
+const ITEM: u8 = 1
+/// Room for the project that is being dragged here.
+const SLOT: u8 = 2
+const LOOSE: u8 = 3
+const NEW: u8 = 4
+const ROW: f32 = 34.0
+const GAP: f32 = 8.0
+/// The group that is being made, and no place at all.
+const NEW_FOLDER: i64 = -1
+const NOWHERE: i64 = -2
+
+/// The group project `i` is shown in; 0 for none.
+fn App.home(s: App, i: u64) -> i64 {
+    if s.naming == NEW_FOLDER && s.projects[i].name == s.moving { NEW_FOLDER } else { s.projects[i].folder }
+}
+
+fn App.rows(s: App) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let y: f32 = 0.0
+    let all: Vec<(i64, bool)> = []
+    for f in s.folders { all.push((f.id, f.folded == 1)) }
+    if s.naming == NEW_FOLDER { all.push((NEW_FOLDER, false)) }
+    for f in all {
+        let inside: Vec<u64> = []
+        let landing = s.dragging && s.over == f.0
         for i in 0..s.projects.len() {
-            let picked = s.projects[i].name == s.current
-            let name = ink(s.flow.dark, mut v, 14.0, if picked { BOLD } else { PLAIN }, if picked { INK } else { GREY })
-            let row = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0), hover_bg: .Some(rgb(s.flow.dark, HOVER)) })
-            v.row_ix(i, ui.Box { style: row, gap: 8.0, align: .Center }) { mut v =>
-                v.on_click(.Project(s.projects[i].name.clone()))
-                v.text_box("name", s.projects[i].name, .Fill, .Hug, name)
-                if s.projects[i].waiting > 0 { v.text("wait", "${s.projects[i].waiting} open", wait) }
+            if s.home(i) != f.0 { continue }
+            inside.push(i)
+            if s.projects[i].name == s.moving { landing = false }
+        }
+        if inside.is_empty() { continue }
+        out.push(Row { kind: HEAD, y, folder: f.0 })
+        y += ROW
+        if !f.1 || landing { for i in inside { out.push(Row { kind: ITEM, y, folder: f.0, at: i }); y += ROW } }
+        if landing { out.push(Row { kind: SLOT, y, folder: f.0 }); y += ROW }
+        y += GAP
+    }
+    let loose = false
+    for i in 0..s.projects.len() { if s.home(i) == 0 { loose = true; out.push(Row { kind: ITEM, y, at: i }); y += ROW } }
+    if s.dragging {
+        if !loose { out.push(Row { kind: LOOSE, y }); y += ROW }
+        out.push(Row { kind: NEW, y: y + GAP, folder: NEW_FOLDER })
+    }
+    out
+}
+
+/// Where a project lands that is let go `y` from the top of the list.
+fn App.under(s: App, y: f32) -> i64 {
+    let out = NOWHERE
+    for r in s.rows() { if y >= r.y { out = r.folder } }
+    out
+}
+
+fn App.drag(mut s: App, name: str, ev: ui.DragEvent) {
+    if ev.kind is .Cancel { s.dragging = false; return }
+    if !s.dragging {
+        if ev.dx.abs() + ev.dy.abs() < 5.0 {
+            if ev.kind is .End { s.finish_name(); s.open(name) }
+            return
+        }
+        s.finish_name()
+        s.moving = name.clone()
+        for r in s.rows() { if r.kind == ITEM && s.projects[r.at].name == name { s.held = Place { x: if r.folder == 0 { 0.0 } else { 28.0 }, y: r.y + ev.start_y - ev.rect.y } } }
+        s.over = NOWHERE
+        s.dragging = true
+    }
+    s.moved = Place { x: ev.dx, y: ev.dy }
+    s.over = if ev.x > SIDE { NOWHERE } else { s.under(s.held.y + ev.dy) }
+    if !(ev.kind is .End) { return }
+    s.dragging = false
+    if s.over == NEW_FOLDER { s.naming = NEW_FOLDER; s.draft = ""; return }
+    let from: i64 = 0
+    for p in s.projects { if p.name == name { from = p.folder } }
+    if s.over == NOWHERE || s.over == from { return }
+    let to = ""
+    for f in s.folders { if f.id == s.over { to = f.name.clone() } }
+    s.todo.push(.Sort(name.clone(), move to))
+    if s.over > 0 { s.todo.push(.Fold(s.over, false)) }
+}
+
+/// Keeps the name that was typed. A new group without one is not made.
+fn App.finish_name(mut s: App) {
+    if s.naming != 0 && !s.draft.trim().is_empty() {
+        s.todo.push(if s.naming == NEW_FOLDER { .Sort(s.moving.clone(), s.draft.clone()) } else { .Name(s.naming, s.draft.clone()) })
+    }
+    s.naming = 0
+}
+
+fn App.folder(s: App, id: i64) -> Folder {
+    for f in s.folders { if f.id == id { return f.clone() } }
+    Folder { id, name: "", folded: 0 }
+}
+
+/// The lines that lead from a group to its projects, and the dot they start from.
+fn App.stems(s: App, rows: Vec<Row>, mut v: ui.View<Msg>) {
+    let x: f32 = 15.0
+    for n in 0..rows.len() {
+        let head: view Row = rows[n]
+        if head.kind != HEAD && head.kind != NEW { continue }
+        let y = head.y + ROW / 2.0
+        let last = y
+        let lit: Vec<f32> = []
+        for r in rows {
+            if head.kind == NEW || r.folder != head.folder || r.kind != ITEM && r.kind != SLOT { continue }
+            let to = r.y + ROW / 2.0
+            if r.kind == SLOT || s.projects[r.at].name == s.current { lit.push(to) }
+            if r.kind == SLOT { continue }
+            s.flow.paint(curve(TWIG, x, to - TURN, x + TURN, to, 0, 0.0, 1.0), 100.0, mut v)
+            last = to - TURN
+        }
+        if last > y { s.flow.paint(curve(TWIG, x, y, x, last, 0, 0.0, 1.0), 100.0, mut v) }
+        for to in lit {
+            s.flow.paint(curve(SPRIG, x, y, x, to - TURN, 0, 0.0, 1.0), 100.0, mut v)
+            s.flow.paint(curve(SPRIG, x, to - TURN, x + TURN, to, 0, 0.0, 1.0), 100.0, mut v)
+        }
+        // A folded group that holds the open project shows that too.
+        let on = !lit.is_empty() || head.kind == NEW && s.over == NEW_FOLDER
+        let open = false
+        for r in rows { if head.kind == HEAD && r.folder == head.folder && r.kind == ITEM { open = true } }
+        if head.kind == HEAD && !open { for i in 0..s.projects.len() { if s.home(i) == head.folder && s.projects[i].name == s.current { on = true } } }
+        let color = rgb(s.flow.dark, if on || head.kind == HEAD && s.naming == head.folder { INK } else { GREY })
+        if head.kind == HEAD && s.naming == head.folder { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(30.0, head.y + ROW - 5.0, SIDE - 28.0 - 40.0, 2.0), fill: color }) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 5.5, y - 5.5, 11.0, 11.0), radius: 5.5, fill: if open { color } else { rgb(s.flow.dark, PAPER) }, border_w: 2.5, border_color: color })
+    }
+}
+/// How wide and high the bend into a project is.
+const TURN: f32 = 14.0
+
+fn draw_side(s: App, mut v: ui.View<Msg>) {
+    let dark = s.flow.dark
+    let side = v.style(ui.Style { bg: .Some(rgb(dark, PAPER)), pad: ui.Insets { left: 14.0, top: 48.0, right: 14.0, bottom: 16.0 } })
+    let name = v.style(ui.Style { font: ui.Font.sized(26.0, BOLD), color: .Some(rgb(dark, INK)), pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 20.0 } })
+    let rows = s.rows()
+    let wide = SIDE - 28.0
+    let high = if rows.is_empty() { 0.0 } else { rows[rows.len() - 1].y + ROW }
+    v.scroll("side", ui.Box { w: .Fixed(SIDE), h: .Fill, style: side }) { mut v =>
+        v.text("name", "Opinions", name)
+        v.stack("list", ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
+            v.col("rows", ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
+                let y: f32 = 0.0
+                for n in 0..rows.len() {
+                    if rows[n].y > y { v.row_at("gap", n, ui.Box { h: .Fixed(rows[n].y - y) }) { mut _v => } }
+                    draw_row(s, rows[n], mut v)
+                    y = rows[n].y + ROW
+                }
+            }
+            v.col("lines", ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut v =>
+                s.stems(rows, mut v)
+            }
+            if s.dragging {
+                // In the hand, a project looks like an option that was taken.
+                let w = std.num.min(v.measure_text(s.moving, ui.Font.sized(14.0, BOLD)) + 33.0, wide)
+                let x = std.num.clamp(s.held.x + s.moved.x, 0.0, wide - w)
+                let y = std.num.clamp(s.held.y + s.moved.y - ROW / 2.0, 0.0, high - ROW)
+                let pill = v.style(ui.Style { bg: .Some(rgb(dark, INK)), radius: ROW / 2.0, pad: ui.Insets.xy(16.0, 0.0) })
+                v.row("hand", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.row("pill", ui.Box { w: .Fixed(w), h: .Fixed(ROW), align: .Center, style: pill }) { mut v => v.text("name", s.moving, ink(dark, mut v, 14.0, BOLD, PAPER)) }
+                }
             }
         }
     }
+}
+
+fn draw_row(s: App, r: Row, mut v: ui.View<Msg>) {
+    let dark = s.flow.dark
+    let here = s.dragging && s.over == r.folder && (r.kind == NEW || r.kind == LOOSE)
+    let left: f32 = if r.kind == HEAD || r.kind == NEW { 30.0 } else if r.folder != 0 { 38.0 } else { 10.0 }
+    let look = ui.Style { pad: ui.Insets { left, top: 0.0, right: 10.0, bottom: 0.0 }, radius: 8.0 }
+    if here { look.bg = .Some(rgb(dark, HOVER)) }
+    if !s.dragging { look.hover_bg = .Some(rgb(dark, HOVER)) }
+    let line = ui.Box { h: .Fixed(ROW), style: v.style(look), gap: 8.0, align: .Center }
+    let quiet = ink(dark, mut v, 14.0, PLAIN, if here { INK } else { GREY })
+    match r.kind {
+        HEAD => {
+            let f = s.folder(r.folder)
+            if s.naming == r.folder {
+                let typed = v.style(ui.Style { font: ui.Font.sized(14.0, BOLD), color: .Some(rgb(dark, INK)), bg: .Some(rgb(dark, PAPER)), pad: ui.Insets.xy(0.0, 0.0) })
+                v.row("naming", ui.Box { h: .Fixed(ROW), pad: ui.Insets { left, top: 0.0, right: 10.0, bottom: 0.0 }, align: .Center }) { mut v =>
+                    v.key(.Enter, ui.Mods {}, .Named)
+                    v.key(.Escape, ui.Mods {}, .Unnamed)
+                    v.field("field", "Group name", s.draft, ui.FieldSpec { h: .Fixed(ROW - 8.0), font: .Some(ui.Font.sized(14.0, BOLD)), style: typed }, { move text => .Typed(move text) })
+                }
+                return
+            }
+            let open: i64 = 0
+            if f.folded == 1 && !(s.dragging && s.over == r.folder) { for p in s.projects { if p.folder == f.id { open += p.waiting } } }
+            v.row("f${f.id}", line) { mut v =>
+                v.on_click(.Fold(f.id))
+                v.text_box("name", f.name, .Fill, .Hug, ink(dark, mut v, 14.0, PLAIN, INK))
+                draw_open(open, dark, mut v)
+            }
+        }
+        ITEM => {
+            let p: view Project = s.projects[r.at]
+            let picked = p.name == s.current
+            let color = rgb(dark, if picked { INK } else { GREY })
+            if s.dragging && p.name == s.moving { color = color.with_alpha(0.35) }
+            let name = v.style(ui.Style { font: ui.Font.sized(14.0, if picked { BOLD } else { PLAIN }), color: .Some(color) })
+            v.row("p${p.name}", line) { mut v =>
+                // The keyboard's way; the mouse's clicks arrive as drags that went nowhere.
+                v.on_click(.Project(p.name.clone()))
+                v.on_drag({ ev => .Some(.Drag(p.name.clone(), ev)) })
+                v.text_box("name", p.name, .Fill, .Hug, name)
+                draw_open(p.waiting, dark, mut v)
+            }
+        }
+        LOOSE => v.row("loose", line) { mut v => v.text("t", "No group", quiet) }
+        NEW => v.row("new", line) { mut v => v.text("t", "New group", quiet) }
+        _ => v.row("slot", line) { mut _v => }
+    }
+}
+
+/// Where a group's name is typed.
+fn field_id() -> ui.Id { ui.key("root").child("side").child("list").child("rows").child("naming").child("field") }
+
+/// How many questions wait, if any do.
+fn draw_open(n: i64, dark: bool, mut v: ui.View<Msg>) {
+    if n > 0 { v.text("wait", "$n", ink(dark, mut v, 13.0, BOLD, RED)) }
 }
 const HOVER: u32 = 0xF2F2F2
 
@@ -547,15 +809,17 @@ fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Pr
     // Someone at the bottom of a tree stays there when it grows, unless they scroll up meanwhile.
     let (follow_until, followed) = (checked, 0.0f32)
     let (open, arriving) = (true, true)
+    let typing: i64 = 0
     while open && !w.quit {
         let shown = s.current.clone()
+        s.now = std.sys.Clock.now()
         open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
             sh.poll_inputs_with(if moving { 1 } else { 100 }, mut into, mut w, mut s, text, draw, on)
         }
         let now = std.sys.Clock.now()
         if s.current != shown { arriving = true }
-        if s.current != shown || now - checked > 1_000_000_000 {
+        if s.current != shown || !s.todo.is_empty() || now - checked > 1_000_000_000 {
             checked = now
             // A busy database is read again a second later; what's on screen stays.
             let (map, most) = bottom(w)
@@ -592,6 +856,10 @@ fn window() -> u8 needs { Skin, ui.WindowHost, sql.Db, std.sys.Clock, std.sys.Pr
         }
         if open {
             let kind = w.step_host_with(s, mut sh, draw)
+            if s.naming != typing {
+                typing = s.naming
+                if typing != 0 { w.input_with(mut s, .Focus { id: field_id() }, draw, on); kind = w.step_host_with(s, mut sh, draw) }
+            }
             if arriving && s.told == s.current {
                 arriving = false
                 arrive(mut w)

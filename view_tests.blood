@@ -120,3 +120,69 @@ test "questions under each other start from their own option" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, streams)
 }
+
+fn at(s: App, name: str) -> f32 {
+    for r in s.rows() { if r.kind == ITEM && s.projects[r.at].name == name { return LIST + r.y + ROW / 2.0 } }
+    0.0
+}
+/// Where the list starts: under the name of the app.
+const LIST: f32 = 48.0 + 26.0 * 1.2 + 20.0
+
+test "a project is dragged into a group, a group folds, and a double click renames it" {
+    let s = App { current: "app", flow: Flow { on: true } }
+    s.projects = [Project { name: "app", total: 1, waiting: 0, folder: 1 }, Project { name: "shop", total: 1, waiting: 2, folder: 1 }, Project { name: "blog", total: 1, waiting: 0 }]
+    s.folders = [Folder { id: 1, name: "work", folded: 0 }]
+    let w = ui.Scene.open<Msg>(1024, 900.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, draw)
+    let y = at(s, "blog")
+    // A click is no drag.
+    w.input_with(mut s, .Down { x: 60.0, y }, draw, on)
+    w.input_with(mut s, .Up { x: 60.0, y }, draw, on)
+    assert s.current == "blog" && !s.dragging && s.todo.is_empty()
+    // Onto the group, below everything, and out of the list, where nothing happens.
+    for (to, over) in [(LIST + ROW * 1.5, 1i64), (y + ROW + GAP + 10.0, NEW_FOLDER), (20.0, NOWHERE)] {
+        let y = at(s, "blog")
+        w.input_with(mut s, .Down { x: 60.0, y }, draw, on)
+        w.input_with(mut s, .Move { x: 64.0, y: to }, draw, on)
+        let _ = w.step_with(s, mut sh, text, draw)
+        assert s.dragging && s.over == over
+        w.input_with(mut s, .Up { x: 64.0, y: to }, draw, on)
+        let _ = w.step_with(s, mut sh, text, draw)
+        assert !s.dragging && s.naming == (if over == NEW_FOLDER { NEW_FOLDER } else { 0 })
+        if over == 1 { assert s.todo[0] is .Sort(p, f) && p == "blog" && f == "work" } else { assert s.todo.is_empty() }
+        s.todo = []
+        if s.naming == 0 { continue }
+        // The new group's name is typed where the group appeared.
+        w.input_with(mut s, .Focus { id: field_id() }, draw, on)
+        assert w.focused() == field_id()
+        w.input_with(mut s, .Commit { text: "home" }, draw, on)
+        let _ = w.step_with(s, mut sh, text, draw)
+        assert s.draft == "home"
+        w.input_with(mut s, .Key { key: .Enter }, draw, on)
+        let _ = w.step_with(s, mut sh, text, draw)
+        assert s.naming == 0 && s.todo[0] is .Sort(p, f) && p == "blog" && f == "home"
+        s.todo = []
+    }
+    let y = LIST + ROW / 2.0
+    for n in 1..3u64 {
+        w.input_with(mut s, .Down { x: 60.0, y }, draw, on)
+        w.input_with(mut s, .Up { x: 60.0, y }, draw, on)
+        let _ = w.step_with(s, mut sh, text, draw)
+        assert s.todo.len() == n && s.naming == (if n == 2 { 1 } else { 0 })
+    }
+    assert s.draft == "work" && s.folders[0].folded == 0
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert s.naming == 0 && s.todo.len() == 2
+    let _ = w.step_with(s, mut sh, text, draw)
+    // Two slow clicks only fold and unfold, and one more leaves only the name.
+    for _ in 0..3u64 {
+        s.now += 600_000_000
+        w.input_with(mut s, .Down { x: 60.0, y }, draw, on)
+        w.input_with(mut s, .Up { x: 60.0, y }, draw, on)
+        let _ = w.step_with(s, mut sh, text, draw)
+        assert s.naming == 0
+    }
+    assert s.rows().len() == 2
+}

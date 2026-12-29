@@ -14,7 +14,8 @@ Many agents work for you at the same time, and each one asks you questions. Late
 
 - White is the option that you chose. Grey is what you did not choose. Red is a question that waits for you.
 - Click a decision to see your exact words, and any earlier answer that they replaced.
-- Claude and Codex write with the `opinions` command. The window only reads.
+- Claude and Codex write with the `opinions` command. In the window, you can only sort your projects.
+- Drag a project onto another group, or onto **New group**. Click a group to fold it. Double-click it to change its name. A group without projects goes away.
 - Agents look at the tree first. If you answered a question before, they do not ask it again.
 - Your data stays on your computer. There is no account and no server.
 - It is written in [Blood](https://github.com/anomalyco/blood). On a Mac, the app is 6.4 MB and uses 49 MB of memory at rest.
@@ -112,6 +113,7 @@ EOF
 | `opinions answer` | Records your answer, or replaces an earlier one |
 | `opinions withdraw` | Takes back a question that has no answer |
 | `opinions rename OLD NEW` | Gives a project another name |
+| `opinions group PROJECT NAME` | Puts a project in a group. Without `NAME`, takes it out |
 | `opinions help` | Prints the commands and their JSON |
 
 ## Many agents at the same time

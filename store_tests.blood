@@ -240,3 +240,42 @@ test "what followed from a dropped answer says so in the tree" {
         assert tree("app")?.show().contains("after \"A\" (no longer the user's answer, so don't rely on what is below):\n    [two]")
     }
 }
+
+test "projects are sorted into groups, which go away with their last project" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        prepare()?
+        for name in ["app", "shop", "blog"] {
+            let a = question("one", .None)?
+            a.project = name.clone()
+            a.seen = .Some(0)
+            let _ = ask(a)?
+        }
+        let seen = tree("app")?.seen
+        let put = 0u64
+        assert (sort_into("nothing", "work") catch { Refused { .. } => "refused", e => fail e }) == "refused"
+        assert folders()?.is_empty()
+        let _ = sort_into("app", " work ")?
+        let _ = sort_into("SHOP", "Work")?
+        let _ = sort_into("blog", "home")?
+        let all = folders()?
+        assert all.len() == 2 && all[0].name == "work" && all[1].name == "home"
+        for p in projects()? { if p.folder == all[0].id { put += 1 } }
+        assert put == 2 && tree("app")?.seen == seen
+        fold(all[0].id, true)?
+        assert folders()?[0].folded == 1
+        // A project keeps its group under another name.
+        let _ = rename("app", "App 2")?
+        let kept = false
+        for p in projects()? { if p.name == "App 2" { kept = p.folder == all[0].id } }
+        assert kept
+        // An open window hears of it.
+        let s = App { current: "blog" }
+        assert s.refresh()? && !s.refresh()?
+        let _ = sort_into("blog", "")?
+        assert s.refresh()? && folders()?.len() == 1
+        let _ = sort_into("blog", "home")?
+        name_folder(folders()?[1].id, "WORK")?
+        assert folders()?.len() == 1
+        for p in projects()? { assert p.folder == all[0].id }
+    }
+}
