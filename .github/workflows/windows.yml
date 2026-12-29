@@ -1,9 +1,9 @@
-# Builds and tries the Windows version. For a tag, it also adds the zip to the release.
+# Builds and tries the Windows version. release.sh publishes what this makes.
 name: Windows
 on:
-  push: { branches: [main], tags: ['v*'], paths-ignore: ['*.md'] }
+  push: { branches: [main], paths-ignore: ['*.md'] }
   workflow_dispatch:
-permissions: { contents: write }
+permissions: { contents: read }
 jobs:
   windows:
     runs-on: windows-2025
@@ -64,6 +64,3 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: windows, path: "window.png\nBloody-Opinions-windows.zip", if-no-files-found: ignore }
-      - name: Add to the release
-        if: startsWith(github.ref, 'refs/tags/')
-        run: gh release upload $env:GITHUB_REF_NAME Bloody-Opinions-windows.zip -R $env:GITHUB_REPOSITORY --clobber

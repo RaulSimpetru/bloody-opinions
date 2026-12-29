@@ -145,7 +145,7 @@ Everything is in `~/Library/Application Support/Bloody Opinions/opinions.db`, an
 | [`windows/`](windows), [`linux/`](linux) | The installers |
 | [`gh-pages`](https://github.com/RaulSimpetru/bloody-opinions/tree/gh-pages) | The website, and the source files of the film |
 
-`blood test` runs the tests. `sh bundle.sh` builds only the app. `sh release.sh` makes the download.
+`blood test` runs the tests. `sh bundle.sh` builds only the app. `sh release.sh 0.4.0` makes a release: it tests and builds for the three systems, publishes the files and updates Homebrew.
 
 ## Issues and license
 
