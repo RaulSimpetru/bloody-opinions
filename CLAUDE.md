@@ -3,7 +3,7 @@
 When Raul wants a release, commit everything to `main` and run, in the background because it takes about ten minutes:
 
 ```sh
-sh release.sh 0.4.0 "What is new, for the people who use the app, in a sentence or two."
+sh release.sh X.Y.Z "What is new, for the people who use the app, in a sentence or two."
 ```
 
 Raise the middle number for something new and the last one for corrections. The script changes the version, tests,

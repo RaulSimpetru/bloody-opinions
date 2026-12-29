@@ -23,7 +23,7 @@ if len(sys.argv) > 2: subprocess.Popen([EXE], env={**os.environ, 'OPINIONS_DB': 
 else: subprocess.run(['open', '-n', '--env', 'OPINIONS_DB=' + db, APP], check=True)
 time.sleep(3)
 step('sell', 'Where do people order?', ['Web shop', 'By phone', 'Only at the counter'], 'Web shop', 'online, nobody calls anymore')
-subprocess.run([EXE, 'group', 'bakery', 'shops'], env={**os.environ, 'OPINIONS_DB': db}, check=True)
+subprocess.run([EXE, 'group', 'bakery', 'shops'], env={**os.environ, 'OPINIONS_DB': db}, check=True, capture_output=True)
 step('pay', 'When do they pay?', ['When they order', 'When they collect'], 'When they order', 'upfront. too many no-shows', ('sell', 'Web shop'))
 step('store', 'Where are the orders kept?', ['SQLite', 'A cloud database', 'A spreadsheet'], 'SQLite', 'sqlite, keep it simple', ('sell', 'Web shop'))
 step('refund', 'What if someone cancels?', ['Money back', 'A voucher'], 'Money back', 'just give it back', ('pay', 'When they order'))

@@ -24,6 +24,7 @@ if ! gh release view "$tag" >/dev/null 2>&1; then
   echo "== Mac"
   "${BLOOD:-$HOME/.blood/bin/blood}" test
   sed -i '' "s/^    version: \".*\"/    version: \"$v\"/" package.blood
+  git diff --quiet || git commit -qam "release: $v"
   sh bundle.sh
   app="$tmp/dmg/Bloody Opinions.app"; mkdir "$tmp/dmg"
   cp -R "build/Bloody Opinions.app" "$app"; ln -s /Applications "$tmp/dmg/Applications"
@@ -37,7 +38,6 @@ if ! gh release view "$tag" >/dev/null 2>&1; then
   spctl --assess --type open --context context:primary-signature --verbose "$dmg"
 
   echo "== Windows and Linux"
-  git diff --quiet || git commit -qam "release: $v"
   git push -q origin main
   sha=$(git rev-parse HEAD)
   run_of() { gh run list --workflow "$1.yml" --commit "$sha" --json databaseId --jq '.[0].databaseId // empty'; }
