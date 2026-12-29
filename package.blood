@@ -1,7 +1,7 @@
 /// Bloody Opinions: what the agents asked the user, what they said yes and no to, and what followed from it.
 Package {
     name: "opinions"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "opinions.main"
     toolchain: "0.0.22"
     ffi: Ffi {
